@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 the io-qemu authors
-"""Loopback-only, explicit-input QB web scaffold. Never starts an emulator."""
+"""Loopback-only, explicit-input web UI. Never starts an emulator."""
 import argparse
 import json
 import socket
