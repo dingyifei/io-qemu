@@ -1,0 +1,302 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+# io-qemu
+
+An emulator for the system-on-chip family used in BES2800-class smart glasses, built as a QEMU 8.2.10 tree
+(`qemu-system-arm`). It boots a firmware package that **you** supply, from a device that you own, and lets you watch the
+display, send knob and crown input, and read the logs the guest writes. It is a tool for studying how that firmware
+behaves on a desk, without the device.
+
+QEMU's own readme is `README.rst`; it stays as it is.
+
+## What is in this tree, and what is not
+
+- In: QEMU 8.2.10, a set of device models for the SoC and its peripherals, and our own models, hooks and tools.
+- **Not in: any firmware bytes.** There is no firmware, no flash or NAND image, no snapshot, no memory dump and no screen
+  capture in this tree. Whatever the emulator needs from a firmware package is read from your own package at run time, or
+  from a configuration file that you fill in.
+- **In, and written from reading firmware and device logs: hardware models.** The device models of this tree include
+  register-level behaviour of peripherals, the wiring of the board, a model of the exchange memory of the Bluetooth LE
+  controller and the pixel formats of the GPU. They were written from reading the firmware and from logs of the device.
+  They hold what was learned, not bytes of a firmware. They are listed in `scripts/keep-hits.tsv` under OWNER-PUBLISHED:
+  the owner of this tree decided on 2026-11-15 that they are published (chip register behaviour is a hardware fact).
+- **Not in: QEMU's prebuilt firmware blobs and ROM sources.** QEMU 8.2.10 ships binary firmware for other machines
+  (`pc-bios/`) and the sources of some of it as git submodules (`roms/`). This emulator needs none of it, and neither is in
+  this tree (`roms/` is an empty folder). They are in the QEMU 8.2.10 release (`qemu-8.2.10.tar.xz` from download.qemu.org);
+  the omitted paths are listed in `scripts/release-omitted.list`.
+- **In, by the owner's explicit decision: the virtual Bluetooth LE central.** It plays the phone's side of the Bluetooth link, so that
+  a stock launcher that waits for a phone shows its menu (`docs/central.md`, `hw/arm/ours_btc_air.c`). It implements an application
+  protocol and a memory layout that we observed in the stock firmware and in the vendor's own phone app, for interoperability. It
+  contains no firmware image and no vendor document, but it does hold protocol constants of the vendor's application protocol (one fixed
+  16-byte constant and the service and characteristic UUIDs; `NOTICE` section 4a lists them). The owner waived, for this component only, the rule that firmware-derived content
+  stays out; `NOTICE` section 4a says so.
+- The emulator does not run without your package. Started with neither `nor-image` nor `-kernel`, it prints
+  `miband-best1700 requires a NOR image: -machine nor-image=FILE ... or -kernel FILE` and stops.
+
+## Licence in two sentences
+
+QEMU and our additions are free software under the GPL (see `COPYING` and `NOTICE`). A part of the tree comes from the
+separate bes-qemu project, which grants no licence for those files and calls its contributors' rights unconfirmed, so
+this repository grants none either: read `NOTICE` and `NOTICE-bes-qemu-files.txt` before you copy or pass on anything.
+
+## Build
+
+You need a C compiler (clang or gcc), `ninja`, `python3`, `meson` (QEMU can use its bundled copy), `pkg-config`, GLib and
+pixman development files, and **libfdt** (the device-tree library of dtc). On macOS: `brew install ninja pkg-config glib pixman dtc`.
+On Debian or Ubuntu: `apt install ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev`.
+
+**The archive does not configure offline.** The archive holds only the `.wrap` files of QEMU's subprojects (`subprojects/*.wrap`),
+not the subprojects. `configure` needs `keycodemapdb` and, unless a system libfdt is installed, `dtc`; when the folders are not
+in `subprojects/` it clones them from gitlab.com (it needs `git` and a network connection). Installing libfdt removes the need
+for `dtc` only. What was checked, with this archive, on one macOS host that has no libfdt:
+
+- `configure --disable-download` with no subproject folders stops with `ERROR: missing subprojects ... Do not use 'git archive' or
+  GitHub download links` (so the archive does not configure offline);
+- with checkouts of `keycodemapdb` and `dtc` put into `subprojects/` by hand (the commits named in their `.wrap` files) and no
+  `--disable-download`, `configure` succeeds without any network access and `ninja -n qemu-system-arm` plans the build;
+- with those folders but with `--disable-download` and no system libfdt, `configure` stops with `C shared or static library 'fdt'
+  not found` (QEMU asks for a system libfdt when downloads are off).
+
+Not checked: a build with libfdt installed and `keycodemapdb` cloned over the network. For an offline build use the second form
+or install libfdt and place `keycodemapdb` by hand.
+
+Build out of tree. Map the source directory and the build directory to fixed names in the compiler's file names, debug
+information and `__FILE__`, so that your home directory does not end up in the binary. Start in the extracted source directory
+(the folder that holds this file); the block leaves your shell in the build directory:
+
+```sh
+SRC=$(pwd)
+mkdir -p ../build-io-qemu && cd ../build-io-qemu
+BLD=$(pwd)
+PM="-ffile-prefix-map=$SRC=/src -ffile-prefix-map=$BLD=/build -fdebug-prefix-map=$SRC=/src -fdebug-prefix-map=$BLD=/build -fmacro-prefix-map=$SRC=/src -fmacro-prefix-map=$BLD=/build"
+"$SRC/configure" --target-list=arm-softmmu --disable-docs --disable-tools --disable-user \
+    --disable-guest-agent --disable-slirp --disable-sdl --disable-gtk --disable-curses --disable-opengl \
+    --disable-gnutls --disable-capstone --disable-kvm --disable-werror \
+    --extra-cflags="$PM" --extra-objcflags="$PM"
+ninja qemu-system-arm
+```
+
+The options are the ones QEMU's `configure` documents (`configure --help`); the `--disable-*` list only removes
+features this emulator does not use, so you can drop any of them. The omitted firmware blobs (above) do not stop the
+build: `meson.build` and `pc-bios/meson.build` use only the blobs that are present.
+
+**Compiler and host.** The tables that describe the layout of the machine state (`hw/arm/s4_tables.inc` and
+`hw/arm/s4_asserts_*.inc`, which assert exact struct sizes and offsets at compile time) were generated with clang on one host
+(macOS, arm64). **Only that build was verified**: clang on macOS arm64. A build with another compiler, another ABI or other
+configure options can fail on one of those asserts. If it does, regenerate the tables from your own build tree: configure with
+clang so that `compile_commands.json` exists, then run `B=<your build directory> scripts/s4-tables/gen_all.sh` from the source
+directory and build again. That was not tried on any other host.
+
+### Finish the binary before you share it
+
+Still in the build directory of the block above (`SRC` is still set; otherwise `SRC` is the extracted source directory):
+
+```sh
+"$SRC/scripts/finish-binary.sh" qemu-system-arm
+"$SRC/scripts/check-release.sh" "$SRC" --binary qemu-system-arm --allow-skip
+```
+
+`--allow-skip` is needed because the scans for firmware-derived text need files that only the owner of a firmware has (the
+check prints `INCOMPLETE`; the exit status stays 0 only if every check that could run passed, and without `--allow-skip` an
+incomplete run exits with status 2). Check (h) is the one that matters for the binary.
+
+**On macOS this step is required before you give the binary to anybody.** The compiler options above do not reach the
+paths that the macOS linker writes into the debug map of the symbol table, so a binary that was only built still holds the
+absolute path of your build directory, and with it your home directory and user name, thousands of times.
+`scripts/finish-binary.sh` removes the debug map (`strip -S`), signs the file again with an ad-hoc signature
+(`codesign -s - --force`; a changed arm64 binary does not run without one) and then searches the whole file for your home
+directory and user name. It changes the file in place, so keep a copy if you want the unfinished one. Check (h) of
+`scripts/check-release.sh --binary` accepts only a finished binary: it fails on any home path or user name, on remaining
+debug-map entries and on a signature that does not verify. A ninja rebuild replaces the finished file, so run the step
+again after every build. A boot snapshot (below) is tied to the build that made it: take snapshots with the binary you keep.
+
+`qemu-system-arm -machine help` lists the machines. The one this tree is for is `miband-best1700`;
+`qemu-system-arm -machine miband-best1700,help` lists its properties. (`miband-best1502p` is a second, smaller machine
+of the tree; nothing here is documented for it.)
+
+## Prepare run images from your OTA package
+
+The emulator needs run images built from your firmware package. They are built by the image tool in `tools/image` (Python 3,
+standard library only; its readme is `tools/image/README.md`):
+
+```sh
+python3 -I tools/image/build_image.py build   --package PKG --out NEWDIR [--config CFG.json] [--font-dir DIR] [--factory-blob FILE]
+python3 -I tools/image/build_image.py verify  --package PKG --out NEWDIR
+python3 -I tools/image/build_image.py inspect --package PKG [--config CFG.json]
+```
+
+`PKG` is the folder or ZIP the update service gave you; it is only read. `NEWDIR` must not exist and must be outside the
+package and outside this tree: images are your data, and the release checks refuse a tree that contains them. The builder
+checks every file of the package against its manifest (size and MD5), finds the partition tables by their structure and
+places the files; where it cannot decide it refuses and tells you what to put in the config file. The config file is
+yours (`tools/image/README.md` lists its keys); no address, partition name or firmware name is built into the tool.
+`--nand-image` and `--nand-package` take an existing NAND image or the NAND file set of a second package of the same release.
+
+What it writes into `NEWDIR`:
+
+| File | Use |
+|---|---|
+| `nor-full.bin` | the whole application flash chip; loaded with the machine property `nor-image=nor-full.bin` (no `-kernel` needed) |
+| the two files named in the config's `cores` (for example `bth.bin` and `cp.bin`) | the images of the other two cores, for the properties `bth-image` and `cp-image` |
+| `nand/nand-data.img` | the NAND image; passed to the emulator as `OURS_NAND_IMAGE` |
+| `machine-properties.txt` | one line of `key=value,...` machine properties the builder could derive from the package; append it to `-machine miband-best1700,` |
+| `fw-profile.json` | the firmware profile (below): the keys the builder could derive |
+| `fw-profile.template.json` | the keys only you can supply, each reading `FILL-IN` |
+| `image-profile.json`, `build-report.json` | what was derived and how, for reading |
+
+**The OTA package contains no fonts.** A NAND image built from the package alone has no font data: the guest cannot mount
+its font partition, formats it itself, and some screens then show missing-glyph boxes where text should be. For a correct
+picture you must supply your own font files: `--font-dir DIR` puts the files in `DIR` at the root of the NAND partition that
+`nand.font_partition` names in your config, and the build report labels them as your input. The emulator cannot supply them
+and this tree does not contain any.
+
+### The firmware profile
+
+Values that belong to one firmware release are not in the source. The emulator reads them from the JSON file named by the
+environment variable `OURS_FW_PROFILE` (format, limits and every key: `docs/fwprofile.md`). Without the variable, every
+feature that needs such a value stays off. The builder fills the keys it can derive from the package structure. These
+keys it cannot know are **yours to supply**, from the template:
+
+| Key | What it is for |
+|---|---|
+| `nor.tail_size` | size of the erased, read-only flash window the machine maps directly after the 16 MiB flash window, for guest code that copies past the end of the flash; without it nothing is mapped |
+| `bth.gpio_status_base` | three addresses, needed when you switch on `OURS_IMU_SAMPLES` and the second core boots from its own image |
+| `bth.gpio_gate0` | one address, same condition |
+| `btc.regstub` | base and size pairs: read-back register files in the controller core's address space (the variable `OURS_REGSTUB_BTC` replaces it) |
+| `btc.selfclear` | address and bit pairs: command bits that read back clear after the guest writes them (the variable `OURS_SELFCLEAR` replaces it) |
+
+You learn the values by running your firmware and reading its logs; none of them is in this repository. The profile bytes
+are part of the boot-snapshot key.
+
+## Run, watch, send input
+
+The machine is started with the builder's `machine-properties.txt` plus the model choices below. `OUT` is the builder's
+output folder: run the commands with `OUT` as the working directory (`cd OUT`), because the image names in
+`machine-properties.txt` are relative to it. This is the start line that was used to check that this release starts on a stock package (without the virtual
+central, frames written to `frames/`; the central is added in the next section). The `OURS_*` variables other than the profile and the NAND image switch peripheral
+models and logs on and take no firmware values:
+
+```sh
+mkdir frames
+MP=$(sed 's/,tee-image=[^,]*//' machine-properties.txt | tr -d '\n')   # nor-image carries the entry shim
+OURS_FW_PROFILE=fw-profile.json OURS_NAND_IMAGE=nand/nand-data.img \
+OURS_LCDC=1 OURS_LCDC_OUT=frames OURS_LCDC_MAX_FRAMES=10000 \
+OURS_PMU_RTC_BES=1 OURS_BTC_IPC_HOST=2 OURS_LENIENT=modem,baseband,aon,power,bthpower,gpio,cpudump,dma \
+OURS_MAG=1 OURS_LIGHT=1 OURS_LED=1 OURS_IMU=1 OURS_BATT=1 OURS_KNOB=1 OURS_GPU_WITHHOLD_UNRENDERED=1 \
+qemu-system-arm -machine "miband-best1700,$MP,bth-real-boot=on,btc-real-boot=on,bth-nor-die-count=1,cp-real-boot=on,btc-cpudump-sample-ns=1000000" \
+    -smp 4 -icount shift=3,align=off,sleep=off -display none -serial file:serial.txt -monitor none -nic none -no-reboot \
+    -device miband-gpio-button,target=/machine/gpio,pin=1,active-low=true,key-code=f12
+```
+
+The machine requires `-smp 4` when `btc-real-boot=on` (three cores without it). `-icount` makes timing repeatable. The
+frame folder `OURS_LCDC_OUT` must exist and be writable (the start stops with an error otherwise; a later write failure is reported once), and the frame log stops at 500 frames unless
+`OURS_LCDC_MAX_FRAMES` raises the cap. The `pin=1` of the crown button device is the board wiring used in the project's own
+start lines; it is not derived from your package and may differ for yours.
+
+### Stock launchers need a connected phone: the virtual central
+
+The stock launcher of the stock packages this release was checked with stays on its pairing screen until a phone is bonded and
+connected over Bluetooth. Started as above, such a firmware boots and draws the pairing prompt, and nothing you press opens the menu.
+The virtual central (`docs/central.md`) plays the phone: add its variables and a scenario that presses the knob and the crown
+(examples with times of our own runs; `docs/scenarios.md`). The block below is for a package alone, so without fonts: it uses
+`docs/stock-menu-nofont.scn`; if your images carry fonts (`--font-dir`), copy `docs/stock-menu.scn` instead:
+
+```sh
+cp "$SRC/docs/stock-menu-nofont.scn" stock-menu.scn
+mkdir frames
+MP=$(sed 's/,tee-image=[^,]*//' machine-properties.txt | tr -d '\n')
+OURS_SCENARIO=stock-menu.scn OURS_INPUT_LOG=press.log \
+OURS_AIR=1 OURS_AIR_CENTRAL=15 OURS_AIR_GATT=1 OURS_AIR_SMP=1 OURS_AIR_SMP_DIST=1 OURS_AIR_LATEBOND=1 \
+OURS_AIR_APP=1 OURS_AIR_APP_CREATEBOND=1 OURS_AIR_APP_BONDQ=1 OURS_AIR_APP_SYNCTIME=1 OURS_AIR_LOG=air.tsv \
+OURS_FW_PROFILE=fw-profile.json OURS_NAND_IMAGE=nand/nand-data.img \
+OURS_LCDC=1 OURS_LCDC_OUT=frames OURS_LCDC_MAX_FRAMES=10000 \
+OURS_PMU_RTC_BES=1 OURS_BTC_IPC_HOST=2 OURS_LENIENT=modem,baseband,aon,power,bthpower,gpio,cpudump,dma \
+OURS_MAG=1 OURS_LIGHT=1 OURS_LED=1 OURS_IMU=1 OURS_BATT=1 OURS_KNOB=1 OURS_GPU_WITHHOLD_UNRENDERED=1 \
+qemu-system-arm -machine "miband-best1700,$MP,bth-real-boot=on,btc-real-boot=on,bth-nor-die-count=1,cp-real-boot=on,btc-cpudump-sample-ns=1000000" \
+    -smp 4 -icount shift=3,align=off,sleep=off -display none -serial file:serial.txt -monitor none -nic none -no-reboot \
+    -device miband-gpio-button,target=/machine/gpio,pin=1,active-low=true,key-code=f12
+```
+
+`fw-profile.json` here is your filled profile (above); `SRC` is this tree. `docs/stock-menu.scn` presses the knob at 33 s and the crown at 35.2 s of virtual time; `docs/stock-menu-nofont.scn` adds a second crown
+press at 46.2 s (the times are an example, see `docs/scenarios.md`).
+Which file: with fonts in the images the single press of `docs/stock-menu.scn` is enough, and all three stock releases we checked (1.0.6.11,
+TMG12 C4, 1.0.5.12) reach their menu. Without fonts the first press only wakes the pairing view; the central connects about 1 s after it and the
+launcher shows a short "connected" animation and then its home screen with the cards; the second press of the no-font file, at 46.2 s, opens the
+carousel menu on 1.0.6.11 (about 47 s) and on TMG12 C4 (about 47.2 s). Stock 1.0.5.12 reaches its menu with either file (its home screen
+comes at about 42.6 s without fonts and 29.5 s with). Without fonts the text is drawn as boxes. A firmware that does not wait for a phone does
+not need the central.
+
+### Display
+
+The emulator models the display controller and the GPU the guest draws with. With `OURS_LCDC=1` and `OURS_LCDC_OUT=folder` it
+writes the frames as PNG files and an index. The host-side helpers in `tools/` read that folder: `tools/render` turns it into a
+video, and `tools/webui` is a local page (127.0.0.1 only) that shows frames and sends commands to the input socket. Each has
+its own readme. They run on your machine and only read what the emulator writes.
+
+### Input
+
+- **Input socket.** `OURS_INPUT_SOCK=<path>` opens a local UNIX-domain socket that applies knob and crown commands inside the
+  emulator (protocol: the top of `hw/arm/ours_input_sock.c`). `OURS_INPUT_LOG=<file>` writes a press log, and
+  `OURS_INPUT_REPLAY=<log>` replays one. All three are off unless set.
+- **Scenario file.** `OURS_SCENARIO=<file>` (manual: `docs/scenarios.md`) does the same from events of the machine instead of a
+  clock: "when the display has started its 5th frame, turn the knob one click". Triggers are frames, virtual time, GPIO
+  levels and edges, and CPU accesses to a window you name. The addresses, pins and times in a scenario are yours; none are
+  built in. Knob actions need `OURS_KNOB=1` and crown actions need the button device above. A scenario run is a full boot: it
+  cannot be combined with `OURS_INPUT_REPLAY` or `OURS_S4`.
+- **Logs.** The guest's serial output and the emulator's own trace output are plain text. `OURS_AP_SAVE` writes a range of
+  guest memory to a file at a virtual time (the guest's own log ring can be read from memory this way); the addresses are
+  yours, and a file name must be a plain name. A malformed entry (a name with `/` or of 96 characters or more, a field that is not a number, a length outside 1 to 0x400000) stops the start with an error.
+
+### Boot snapshots
+
+`OURS_S4=1` and the other `OURS_S4_*` variables (documented at the top of `hw/arm/s4_snapshot.c`) save and load a snapshot of
+a booted machine. A snapshot loads only into the same build with the same inputs: its key holds the emulator build, the
+images, the profile bytes, the `nor-image` bytes and the relevant environment, and a mismatch is refused. Snapshots are not
+portable across builds. The table that describes the layout of the machine state changed in this release (the table hash
+is `8bf1085554da204c`; an earlier build had another), so a snapshot made by any earlier build of this emulator does not
+load here. Make your snapshots with the binary you keep.
+
+## Limits
+
+- **It is slow.** Expect about two host seconds per virtual second on a recent laptop (measured on one machine; yours will
+  differ). A full boot is a matter of minutes, not seconds.
+- **It is not the device.** Timing follows the host and the instruction counter, not the silicon: the same firmware can
+  take different paths from the device. Radio, power, sensors, audio and the display pipeline are modelled only as far as
+  the firmware needs to run. A result in the emulator says what the model did, not what the hardware does.
+- **Host-timing effects remain.** `-icount` makes runs repeatable on one host and one binary; it does not make them equal
+  to a run on another host or another build. Wall-clock timers and the input socket's arrival times are not part of the
+  guest's virtual time.
+- **Images built from the package alone differ from hand-made ones.** Compared with images put together by hand for an
+  earlier internal version, the builder's images shift guest timing by a few milliseconds and, with the builder's NAND image,
+  have no fonts (above). Where the end state of a boot was compared, it was the same.
+- **Your firmware, your responsibility.** Check that you have the right to use the package you give it.
+
+## Export and checks
+
+`scripts/export-release.sh <ref> <out>` writes the release archive from a clean git ref. It leaves out QEMU's prebuilt firmware
+blobs (`scripts/release-omitted.list`), writes the tar without a git commit id (the pax global header of `git archive` is dropped),
+owned by `root:root`, every member with the mtime of the commit, and checks that before it moves the file into place.
+`scripts/check-release.sh <archive-or-dir> [--binary FILE] [options]` checks an archive or an extracted tree:
+
+- (a) excluded sources, in file names and contents; (b) home paths and user names; (c) firmware, NAND, snapshot, dump and frame
+  files, any binary that is not a known stock QEMU file, any non-stock file over 1 MiB, any non-UTF-8 text, text-encoded dumps, and
+  the omitted `pc-bios/` blobs (they must not be present); (d) the SPDX line on our whole-file entries; (e) no `.git`, build
+  folders or caches; (f) the required files; (i) every file is accounted for: byte for byte QEMU (a hash per directory in
+  `scripts/release-blobs.list`), the bes-qemu project's (a blob id there or a line in `NOTICE-bes-qemu-files.txt`) or ours
+  (`scripts/release-ours.list`); a file in no manifest, an edited stock file and a missing stock file fail;
+- (g) a scan of our own lines (whole files and our hunks) for firmware-derived content, decided against `scripts/keep-hits.tsv`,
+  the table of the expected hits (path, kind and count, no hit text). It fails on a hit outside the table or above its counts, and it
+  prints the table's heading OWNER-PUBLISHED: hardware models and tables written from reading the firmware, listed there (the owner decided they are published) and not
+  changed. The scan needs two private inputs, because the firmware is yours: `--prov-scan FILE` (the firmware-name patterns) and
+  `--fw-words FILE`, which you make from your own images with `scripts/make-fw-words.py --out FILE IMAGE...`: it stores only hashes
+  of the 32-bit words and printable strings of your images. With it, (g) counts every hex literal of 6 or more digits (suffixes
+  and comments included) and compares it with those words, and compares string literals and comments with those strings.
+  `scripts/gen-keep-table.py` makes the table;
+- (h) with `--binary`: a finished binary (above) with no home path or user name in it.
+
+**A run that skipped one of those private inputs prints `INCOMPLETE` and exits with status 2**; `--allow-skip` makes it exit 0 if
+everything that could run passed. Exit status 1 is a failed check, 64 a usage error.
+
+`scripts/gen-release-ours.py` regenerates the manifests the checks read. It needs only public inputs: QEMU 8.2.10 (a git
+repository that holds commit f671ce1, or an unpacked `qemu-8.2.10.tar.xz` given as `--upstream-dir`) and a checkout of the bes-qemu
+project at commit 04ea786 (`--bes-qemu`); if one is missing it says which and how to get it. The committed manifests are enough for
+`check-release.sh`. Run the checks before you publish anything.

@@ -1,0 +1,221 @@
+NOTICE for io-qemu
+======================
+SPDX-License-Identifier: GPL-2.0-or-later   (this notice itself; the files it describes keep their own licences)
+
+io-qemu is an emulator tree. It consists of three kinds of files, and each
+kind has its own licence position. Please read all of this notice before you
+copy, change or pass on any part of the tree.
+
+
+1. QEMU
+-------
+
+The base of this tree is QEMU 8.2.10 (upstream commit
+f671ce11d2a15a58ab752d7cf0b2890c9022c7ba, tag v8.2.10).
+
+QEMU is licensed under the GNU General Public License, version 2 (see COPYING),
+with parts under the GNU Lesser General Public License (COPYING.LIB) and under
+MIT-style and BSD-style licences as stated in the header of each file (see
+LICENSE and docs/about/license.rst). COPYING, COPYING.LIB, LICENSE and
+docs/about/license.rst are unchanged from QEMU 8.2.10. Every QEMU file that this
+tree does not list below as changed is byte for byte the QEMU 8.2.10 file,
+except that the prebuilt firmware blobs of QEMU and the sources of its ROMs are
+omitted (next paragraph). scripts/release-blobs.list holds, per directory, a hash
+over the names and git blob ids of those unchanged files, and
+scripts/check-release.sh checks it.
+
+Omitted: QEMU 8.2.10 ships prebuilt binary firmware for machines other than this
+one (the files of pc-bios/ that are binary: BIOS, option ROMs, OpenBIOS, U-Boot,
+SLOF, EFI ROMs, device-tree blobs and similar), and the folder roms/ holds the
+sources of some of them as git submodules. This emulator needs none of them. This
+tree contains neither the prebuilt blobs nor the ROM sources; the folder roms/ is
+empty here. The paths are listed in scripts/release-omitted.list, and
+scripts/export-release.sh does not export them. They, with their sources, are in
+the QEMU 8.2.10 release at https://download.qemu.org/qemu-8.2.10.tar.xz . Two
+build files of QEMU (meson.build and pc-bios/meson.build) carry a small edit of
+ours so that the build does not ask for the omitted files; the edits are listed
+in scripts/release-ours.list.
+
+The sources that the QEMU build fetches into subprojects/ (dtc, keycodemapdb,
+berkeley-softfloat-3, berkeley-testfloat-3 and others) are not part of this tree
+and stay under their own licences.
+
+
+2. Our changes
+--------------
+
+The files that we added and the edits that we made are licensed under the GNU
+General Public License, version 2 or (at your option) any later version
+(SPDX identifier GPL-2.0-or-later). Every new source file of ours carries
+"SPDX-License-Identifier: GPL-2.0-or-later" in its header.
+
+Our edits inside files of other origins (QEMU files, and the files listed in
+section 3) are under GPL-2.0-or-later as well; the rest of such a file keeps the
+licence of its header. scripts/release-ours.list names our files, the line ranges
+of our edits in the others, and the lines of the others that we changed or removed.
+The script scripts/gen-release-ours.py creates it, and scripts/check-release.sh
+checks the export against it. The manifests themselves (scripts/release-ours.list,
+scripts/release-blobs.list, scripts/release-upstream-binaries.list,
+scripts/release-omitted.list and NOTICE-bes-qemu-files.txt) are our files, written
+by that script, and are listed there as well.
+
+
+3. Files from the bes-qemu project
+----------------------------------
+
+A part of this tree comes from the bes-qemu project:
+
+    https://github.com/0x504B0304/bes-qemu    commit 04ea786
+    (04ea786633ad9543ad8fdc10d695ac9506b5f199)
+
+These files are listed in NOTICE-bes-qemu-files.txt (paths, and counts of changed
+lines). "The project's file" below means the file as the project's own tool
+tools/integrate_qemu.py writes it into QEMU 8.2.10:
+
+  A.  169 files that are distributed byte for byte as the project has them, with
+      their original headers;
+  A2. 2 files (hw/arm/bes_runtime_decode.inc and hw/arm/best1503_package_config.h)
+      that are not files of the project's repository: the project's tools write
+      them from project data when they integrate the project into QEMU. This tree
+      holds exactly what the tools write, and we regenerated both to check it;
+  B.  34 files of the project that also carry our edits. In 20 of them lines of the
+      project were changed or removed (81 lines in all; the count for each file
+      is in NOTICE-bes-qemu-files.txt and the numbers of the changed or removed
+      project lines are in scripts/release-ours.list); in the other 14 files we
+      only added lines. So the project's lines are NOT all unchanged in the files
+      of this section. The 20 files, with the number of the project's lines changed
+      or removed in each (the other 14 only have lines added; their counts of lines
+      of ours are in NOTICE-bes-qemu-files.txt):
+
+      hw/arm/aw86225.c                       1
+      hw/arm/bes1806p.c                      1
+      hw/arm/best1700.c                     16
+      hw/arm/best1700_btc_aon.c              1
+      hw/arm/best1700_btc_baseband.c         1
+      hw/arm/best1700_btc_cmu.c              1
+      hw/arm/best1700_btc_cpudump.c          1
+      hw/arm/best1700_btc_gpio.c             1
+      hw/arm/best1700_btc_ipc.c              2
+      hw/arm/best1700_btc_modem.c            1
+      hw/arm/best1700_btc_power.c            1
+      hw/arm/best1700_bth_power.c            1
+      hw/arm/best1700_dma.c                  2
+      hw/arm/best1700_i2c.c                  8
+      hw/arm/best1700_i2c.h                  1
+      hw/arm/best1700_uart.c                11
+      hw/arm/cst9217.c                       1
+      hw/arm/gpio_button.c                   1
+      hw/arm/guest_power.c                   1
+      hw/arm/miband_gpu.c                   28
+                                           total  81
+
+  C.  26 QEMU files that the project's backport patches changed (they keep their
+      QEMU licences; listed so that the origin is complete).
+
+The position of the upstream project, as far as this repository can state it:
+
+  - GitHub shows the licence of the project as NOASSERTION. The project asserts
+    no licence of its own; its file LICENSE is a status notice, not a licence
+    grant. It begins:
+
+        License status and preservation notice
+
+        External contributions remain unconfirmed. Moving files, process
+        separation, Git author labels and JavaScript imports do not establish
+        relicensing rights. Earlier blanket ownership/license assertions are
+        withdrawn. Preserve original notices and publish uncertain source for
+        review; commercial clearance is pending.
+
+        Existing per-file and upstream licenses control. QEMU combined/derived
+        code and its required build materials remain subject to QEMU GPL
+        obligations. This notice does not grant new MIT, GPL or proprietary
+        rights in unconfirmed contributions.
+
+    (The notice goes on to say that firmware and assets need separate
+    distribution permission.)
+
+  - The project therefore states that the rights of its outside contributors are
+    unconfirmed. Some of its files carry licence headers of their own; those
+    headers are kept exactly as they are, and neither endorsed nor extended by
+    this repository. Some of its files carry none.
+
+What this means for this repository:
+
+  - The files of kinds A and A2 are distributed as the project's tools write them,
+    under their upstream headers. The files of kind B are the project's files with
+    our edits (and, in 20 of them, with some of the project's lines changed or
+    removed, as stated above). No licence is granted by this repository for any of
+    these files. The GPL-2.0-or-later grant in section 2 covers only our own files
+    and our own edits, and not the project's lines, whether we changed them or not.
+  - This repository does not say that those files are free to use, change or
+    pass on. Whoever needs rights in them has to get them from the rights holders
+    of those files.
+  - The project's own LICENSE text is not copied into this tree; the quotation
+    above is the part of it that matters here. Read it at the address above.
+  - The project also has a file docs/LICENSING_BOUNDARIES.md (in Chinese) that
+    states further restrictions on commercial use and on firmware and other
+    assets. This repository does not summarise it; read it at the address above,
+    at the same commit, before you use the files of the project for anything
+    beyond reading them.
+
+
+4. No firmware bytes; hardware models written from firmware reading
+-------------------------------------------------------------------
+
+This tree contains no firmware, no flash or NAND image, no snapshot, no memory
+dump and no screen capture of any device, and (see section 1) none of QEMU's own
+prebuilt firmware blobs. The emulator runs a firmware package that the user
+supplies from a device of their own; see README-io-qemu.md. Where the emulator
+needs a value that comes from the firmware, it takes it from the user's own
+package or from a configuration file the user fills in.
+
+The tree does contain hardware models that were written by reading firmware and
+device logs: register-level behaviour of peripherals, the wiring of the board, a
+model of the exchange memory of the Bluetooth LE controller, and the pixel formats
+of the GPU. They are listed in scripts/keep-hits.tsv (the heading OWNER-PUBLISHED
+lists them by symbol). They hold the knowledge that was learned, not bytes of a
+firmware. The owner of this tree decided on 2026-11-15 that they are published:
+chip register behaviour is a hardware fact, and these tables are our own work.
+
+Names of chips, products and companies in the source are used only to say what
+the emulator models. They belong to their owners. This project is not affiliated
+with them and not endorsed by them.
+
+
+4a. The virtual Bluetooth LE central
+------------------------------------
+
+hw/arm/ours_btc_air.c and hw/arm/ours_btc_air.h (with hw/arm/ours_sha256.c and .h and
+hw/arm/ours_le_ccm.c and .h, which they call) are a virtual Bluetooth LE central: a
+test harness that plays the phone's side of the Bluetooth link so that a stock
+firmware that waits for a phone can be started to its menu. It was written by us. It
+implements an application protocol and a memory layout that we observed in the
+stock firmware of a device and in the vendor's own phone app, for interoperability
+with that firmware, and it holds the knowledge that was learned. It was published
+by the explicit decision of the owner of this tree (2026-11-15), who waived for this
+one component the rule that firmware-derived content is kept out. This notice does
+not extend that decision to anything else.
+
+  - The files contain no firmware image, no vendor document and no code of a vendor
+    app, and no table copied from a binary. They DO contain protocol constants of the
+    vendor's application protocol that we read from the vendor's own stock firmware
+    and app: one fixed 16-byte constant (the secret that the protocol's SHA-256 proof
+    is computed with; app_S in hw/arm/ours_btc_air.c), the service and characteristic
+    UUIDs of that protocol, field offsets of the controller's memory layout and a few
+    protocol field values. They are shipped for interoperability, by the owner's
+    decision. Everything else (device addresses, pairing keys, times, identity values)
+    is synthetic.
+  - They are ours and are licensed under GPL-2.0-or-later (section 2). No licence
+    to any vendor material is granted or implied. Names of products and companies
+    are used only to say what the emulator interoperates with; they belong to their
+    owners, and this project is not affiliated with them.
+  - scripts/keep-hits.tsv marks the lines of these files that the firmware scan
+    finds with the reason OWNER-WAIVED (central, 2026-11-15).
+  - The documentation is docs/central.md.
+
+
+5. No warranty
+--------------
+
+The licences above apply: this is free software for the files that are licensed,
+without any warranty, not even for merchantability or fitness for a purpose.

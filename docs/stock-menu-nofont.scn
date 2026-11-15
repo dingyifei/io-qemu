@@ -1,0 +1,10 @@
+ours-scenario v1
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The scenario of docs/stock-menu.scn plus a second crown press, for images WITHOUT fonts (a package alone, no --font-dir).
+# Without fonts the first crown press (35.2 s) only wakes the pairing view: the guest starts to advertise, and the central connects
+# about 1 s later, so the press is too early to open anything. The second press at 46.2 s, after the connection, opens the carousel menu
+# (our runs: at about 47 s on the two stock releases that need it; the labels are drawn as boxes without fonts). A stock release that does not
+# wait for a phone reaches its home screen with either file. The times are virtual, from our own runs, and are an example (docs/scenarios.md).
+step knob1 when time 33000 do knob +1
+step crown1 after knob1 when elapsed 2200 do crown press
+step crown2 when time 46200 do crown press

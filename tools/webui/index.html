@@ -1,0 +1,413 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 the io-qemu authors -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QB local input scaffold</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#11141a;color:#e7edf5}
+body{max-width:1080px;margin:2rem auto;padding:0 1rem}
+h1{font-size:1.6rem}h2{font-size:1.1rem}small,.muted{color:#aebaca}
+section{padding:1rem;border:1px solid #394252;border-radius:10px;margin:1rem 0;background:#1b202a}
+.controls{display:flex;gap:.6rem;flex-wrap:wrap}
+button{padding:.8rem 1rem;background:#2c4261;color:inherit;border:1px solid #7894b6;border-radius:6px;font:inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+.eyes{display:grid;grid-template-columns:1fr 1fr;gap:1rem}.eye{min-width:0}
+img{display:block;width:100%;aspect-ratio:540/280;object-fit:contain;background:#000;image-rendering:pixelated}
+#reply-log{max-height:18rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px ui-monospace,monospace}
+#error{color:#ffb8b8;min-height:1.4em}#virtual-time{font-variant-numeric:tabular-nums}
+@media(max-width:600px){.eyes{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>QB local input scaffold</h1>
+<p class="muted">Private host-only viewer. Mock proof is not guest or device proof.
+This page cannot start, stop, snapshot or replay an emulator.</p>
+<section aria-label="Connection">
+<div>Socket status <strong id="connection" role="status">not checked</strong></div>
+<div>Virtual time <output id="virtual-time">—</output> <small>(from time replies)</small></div>
+<div id="error" role="alert"></div>
+<button type="button" id="reconnect">Check connection</button>
+</section>
+<section aria-label="Input controls">
+<h2>Inputs</h2>
+<label for="counts">Counts per click (1–2047)</label>
+<input id="counts" type="number" min="1" max="2047" step="1" value="400" inputmode="numeric">
+<output id="angle">about 120° per click (400 counts)</output>
+<div class="controls" aria-label="Counts presets">
+<button type="button" data-preset="50">50</button>
+<button type="button" data-preset="100">100</button>
+<button type="button" data-preset="200">200</button>
+<button type="button" data-preset="400">400</button>
+<button type="button" data-preset="800">800</button>
+</div>
+<p id="storage-note" role="status"></p>
+<p id="step-status" role="status">Step not synchronized</p>
+<p id="step-warning" role="alert"></p>
+<p id="step-progress" role="status"></p>
+<p><small>Angle estimate: assumes about 1,200 counts per full turn, which depends on the
+knob hardware and may differ from your setup.
+This is an approximation, not calibration or device proof.</small></p>
+<p><small>The planned setter is not established as landed in the emulator.
+Your preference is per browser; the emulator step is global. Other clients can change
+it, so counts/angle estimates have no cross-client guarantee.</small></p>
+<div class="controls">
+<button type="button" data-action="knob-1">Knob −1</button>
+<button type="button" data-action="knob+1">Knob +1</button>
+<button type="button" data-action="press">Crown press</button>
+<button type="button" data-action="long">Crown long (1800 ms virtual)</button>
+<button type="button" data-action="down">Crown down</button>
+<button type="button" data-action="up">Crown up</button>
+<button type="button" id="fold" hidden disabled title="Not implemented: no fold sensor model">Fold (not implemented)</button>
+<button type="button" id="unfold" hidden disabled title="Not implemented: no fold sensor model">Unfold (not implemented)</button>
+</div>
+<p><small>A held press replies on release. Time and frames poll independently.
+Raw down/up are separate edges; disconnect does not undo a submitted command.
+Five presses in 15 virtual seconds may reach the guest factory-reset prepare screen.</small></p>
+</section>
+<section>
+<h2>Latest complete indexed persistent panels</h2>
+<p class="muted">Grayscale canvas, not a model of the real panel's color. No mtime selection or rows-window display.</p>
+<div class="eyes">
+<div class="eye"><h3>Eye 0</h3><img id="eye-0" hidden alt="Persistent eye panel 0"><p id="frame-0">No complete indexed panel</p></div>
+<div class="eye"><h3>Eye 1</h3><img id="eye-1" hidden alt="Persistent eye panel 1"><p id="frame-1">No complete indexed panel</p></div>
+</div>
+<div id="frame-error" role="status"></div>
+</section>
+<section><h2>Replies <small>(last 80)</small></h2><div id="reply-log" role="log" aria-live="polite"></div></section>
+<script>
+"use strict";
+// Pure counts/controller logic; exercised with Node, not a substitute for browser tests.
+const STORAGE_KEY = "qb-counts-per-click-v1";
+function validCounts(n) {
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 2047;
+}
+function parseCounts(value) {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return null;
+  const n = parseInt(value, 10);
+  return validCounts(n) ? n : null;
+}
+function loadPreference(getStorage) {
+  try {
+    const raw = getStorage().getItem(STORAGE_KEY);
+    if (raw === null) return {counts:400, note:"Default 400 counts; preference is per browser."};
+    const counts = parseCounts(raw);
+    if (counts !== null) return {counts, note:"Loaded this browser's counts preference."};
+    return {counts:400, note:"Invalid stored preference ignored; default 400 counts."};
+  } catch (_) {
+    return {counts:400, note:"Storage blocked/unavailable; using in-page default 400 counts."};
+  }
+}
+function savePreference(getStorage, n) {
+  try {
+    getStorage().setItem(STORAGE_KEY, String(n));
+    return "Saved in this browser only.";
+  } catch (_) {
+    return "Storage blocked/unavailable; preference lasts only in this page.";
+  }
+}
+function angleLabel(counts) {
+  const degrees = Math.round(counts * 360 / 1200 * 100) / 100;
+  return "about " + degrees + "°";
+}
+function legacyPlan(desired, fixed) {
+  if (!validCounts(desired) || !validCounts(fixed))
+    throw new Error("Legacy base step unknown; no counts or angle invented. Reconnect to read hello.");
+  const repeats = Math.max(1, Math.floor(desired / fixed + 0.5));
+  const actualCounts = repeats * fixed;
+  const warning = "Legacy binary: desired " + desired + " counts; repeat " + repeats +
+    " × known hello step " + fixed + " = " + actualCounts + " counts (" +
+    angleLabel(actualCounts) + "). " +
+    (desired < fixed ? "Cannot reduce below the fixed single click; no substep control." :
+     "Nearest positive repeat approximation; not exact substep control.");
+  return {repeats, sampleCounts:fixed, actualCounts, warning};
+}
+class KnobController {
+  constructor(transport, desired, notify = () => {}) {
+    if (!validCounts(desired)) throw new Error("Invalid initial counts");
+    this.transport = transport;
+    this.desired = desired;
+    this.notify = notify;
+    this.revision = 0;
+    this.tail = Promise.resolve();
+    this.needHello = true;
+    this.mode = "unknown";
+    this.knownStep = null;
+    this.confirmedStep = null; // ONLY a validated setter acknowledgement may set this.
+    this.syncedRevision = -1;
+    this.error = "";
+    this.progress = null;
+  }
+  enqueue(operation) {
+    const result = this.tail.then(operation);
+    this.tail = result.catch(() => {}); // Failure does not poison later explicit user operations.
+    return result;
+  }
+  connect() {
+    const revision = ++this.revision;
+    this.needHello = true;
+    this.mode = "unknown";
+    this.knownStep = this.confirmedStep = null;
+    this.error = "";
+    this.notify(this);
+    return this.enqueue(() => this.sync(revision));
+  }
+  change(n) {
+    if (!validCounts(n)) return Promise.reject(new Error("Counts must be an integer 1–2047"));
+    this.desired = n;
+    const revision = ++this.revision;
+    this.confirmedStep = null;
+    this.error = "";
+    if (this.mode === "error") this.mode = "unknown";
+    this.notify(this);
+    return this.enqueue(() => this.sync(revision, true));
+  }
+  async sync(revision, force = false) {
+    if (revision !== this.revision) return false; // Coalesce obsolete queued presets.
+    if (this.mode === "error")
+      throw new Error("Step sync failed; explicitly reconnect or change counts. No automatic retry.");
+    if (this.syncedRevision === revision) return true;
+    const target = this.desired;
+    try {
+      if (this.needHello) {
+        const hello = await this.transport.hello();
+        if (revision !== this.revision) return false;
+        if (!hello.ok) throw new Error(hello.error || "hello failed");
+        this.knownStep = validCounts(hello.knob_step) ? hello.knob_step : null;
+        this.needHello = false;
+      }
+      if (!force && this.knownStep === target) {
+        this.mode = "reported"; // Hello is not a setter acknowledgement.
+        this.syncedRevision = revision;
+        this.notify(this);
+        return true;
+      }
+      const reply = await this.transport.step(target);
+      if (revision !== this.revision) return false; // Never publish a stale ack as latest state.
+      if (reply.ok) {
+        if (!validCounts(reply.step) || reply.step !== target)
+          throw new Error("Invalid/mismatched step acknowledgement; not virtual time.");
+        this.confirmedStep = reply.step;
+        this.knownStep = reply.step;
+        this.mode = "modern";
+      } else if (typeof reply.error === "string" && reply.error.startsWith("usage-knob-")) {
+        // ONLY this response to our valid setter enables old-binary compatibility.
+        this.confirmedStep = null;
+        this.mode = "legacy";
+      } else {
+        throw new Error(reply.error || "Setter rejected");
+      }
+      this.syncedRevision = revision;
+      this.notify(this);
+      return true;
+    } catch (error) {
+      if (revision === this.revision) {
+        this.mode = "error";
+        this.confirmedStep = null;
+        this.error = error.message + " No automatic retry; an input timeout may already have applied.";
+        this.notify(this);
+      }
+      throw error;
+    }
+  }
+  click(action) {
+    if (!["knob+1", "knob-1"].includes(action))
+      return Promise.reject(new Error("Invalid knob direction"));
+    return this.enqueue(async () => {
+      const revision = this.revision;
+      if (!await this.sync(revision) || revision !== this.revision)
+        return {cancelled:true}; // No input after obsolete synchronization.
+      const desired = this.desired;
+      const plan = this.mode === "legacy" ? legacyPlan(desired, this.knownStep) :
+        {repeats:1, sampleCounts:desired, actualCounts:desired, warning:""};
+      const sign = action === "knob+1" ? 1 : -1;
+      const progress = {completed:0, attempted:0, total:plan.repeats,
+        appliedCounts:0, attemptedCounts:0, uncertain:false, error:"", desired,
+        actualCounts:sign * plan.actualCounts};
+      this.progress = progress;
+      this.notify(this);
+      // One finite batch: desired<=2047 and known fixed>=1 imply repeats<=2047.
+      // Setting/reconnect operations wait behind it; time, frames and crown never do.
+      for (let i = 0; i < plan.repeats; i++) {
+        progress.attempted++;
+        progress.attemptedCounts = sign * progress.attempted * plan.sampleCounts;
+        let reply;
+        try {
+          reply = await this.transport.action(action);
+        } catch (error) {
+          progress.uncertain = true; // Timeout/disconnect may have applied this attempt.
+          progress.error = error.message;
+          this.notify(this);
+          throw new Error("Partial knob batch: " + progress.completed + "/" + progress.total +
+            " acknowledged, " + progress.attempted + " attempted; last outcome uncertain. No retry.");
+        }
+        if (!reply.ok) {
+          progress.error = reply.error || "Knob rejected";
+          this.notify(this);
+          throw new Error("Partial knob batch: " + progress.completed + "/" + progress.total +
+            " acknowledged, " + progress.attempted + " attempted; last rejected: " +
+            progress.error + ". No retry.");
+        }
+        progress.completed++;
+        progress.appliedCounts = sign * progress.completed * plan.sampleCounts;
+        this.notify(this);
+      }
+      return progress;
+    });
+  }
+}
+// DOM wiring: time/frame polling remains independent from the knob operation queue.
+const byId = id => document.getElementById(id);
+const logLines = [];
+let timePending = false, framesPending = false;
+const frameIds = [null, null];
+function log(label, value) {
+  logLines.push(label + " → " + value);
+  if (logLines.length > 80) logLines.shift();
+  const box = byId("reply-log");
+  box.textContent = logLines.join("\n");
+  box.scrollTop = box.scrollHeight;
+}
+function showTime(ns) {
+  const n = BigInt(ns);
+  byId("virtual-time").textContent = (n / 1000000000n).toString() + "." +
+    (n % 1000000000n).toString().padStart(9, "0") + " s (" + ns + " ns)";
+}
+async function request(path, options = {}) {
+  const reply = await fetch(path, {cache:"no-store", ...options});
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(data.error || "HTTP " + reply.status);
+  return data;
+}
+function connectionOK(data) {
+  // A protocol err still proves connectivity, but remains a visible error.
+  byId("connection").textContent = "connected";
+  byId("error").textContent = data.ok ? "" : data.error;
+}
+function failure(error) {
+  byId("connection").textContent = "unavailable";
+  byId("error").textContent = error.message;
+}
+function jsonPost(path, body) {
+  return request(path, {method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body)});
+}
+function renderKnob(state) {
+  byId("angle").textContent = angleLabel(state.desired) + " per click (" + state.desired + " counts)";
+  byId("step-status").textContent = state.confirmedStep !== null ?
+    "Validated setter acknowledgement: " + state.confirmedStep + " counts." :
+    "Mode: " + state.mode + "; latest hello/ack step: " +
+    (state.knownStep === null ? "unknown" : state.knownStep) + "; no current setter acknowledgement.";
+  let warning = state.error;
+  if (state.mode === "legacy") {
+    try { warning = legacyPlan(state.desired, state.knownStep).warning; }
+    catch (error) { warning = error.message; }
+  }
+  byId("step-warning").textContent = warning;
+  const p = state.progress;
+  if (p) byId("step-progress").textContent = "Batch desired " + p.desired +
+    ": " + p.completed + "/" + p.total + " acknowledged clicks; " + p.attempted +
+    " attempted. Applied count estimate " + p.appliedCounts + "; attempted count estimate " +
+    p.attemptedCounts + (p.uncertain ? "; last attempt uncertain" : "") +
+    (p.error ? "; " + p.error + "; no automatic retry." : "");
+}
+const stored = loadPreference(() => window.localStorage);
+byId("counts").value = String(stored.counts);
+byId("storage-note").textContent = stored.note;
+const knob = new KnobController({
+  hello: async () => {
+    const data = await request("/api/hello");
+    connectionOK(data); log("hello", data.reply); return data;
+  },
+  step: async counts => {
+    const data = await jsonPost("/api/step", {counts});
+    connectionOK(data); log("knob step " + counts, data.reply); return data;
+  },
+  action: async name => {
+    const data = await jsonPost("/api/action", {action:name});
+    connectionOK(data); log(name, data.reply); return data;
+  }
+}, stored.counts, renderKnob);
+renderKnob(knob);
+async function hello() {
+  try { await knob.connect(); }
+  catch(error) { failure(error); log("connect", error.message); }
+}
+async function changeCounts(value) {
+  const counts = parseCounts(value);
+  if (counts === null) {
+    byId("step-warning").textContent = "Counts must be an integer 1–2047. No command sent.";
+    return;
+  }
+  byId("counts").value = String(counts);
+  byId("storage-note").textContent = savePreference(() => window.localStorage, counts);
+  try { await knob.change(counts); }
+  catch(error) { failure(error); log("counts", error.message); }
+}
+async function action(button) {
+  const name = button.dataset.action;
+  button.disabled = true;
+  log(name, "pending");
+  try {
+    if (name === "knob+1" || name === "knob-1") {
+      const result = await knob.click(name);
+      if (result.cancelled) log(name, "cancelled: counts changed before input");
+    } else {
+      const data = await jsonPost("/api/action", {action:name});
+      connectionOK(data); log(name, data.reply);
+    }
+    // Time display is only updated by dedicated time replies, never a delayed press.
+  } catch(error) { failure(error); log(name, error.message); }
+  finally { button.disabled = false; }
+}
+async function pollTime() {
+  if (timePending) return;
+  timePending = true;
+  try {
+    const data = await request("/api/time");
+    connectionOK(data);
+    if (data.ok) showTime(data.ns);
+    else log("time", data.reply);
+  } catch(error) { failure(error); }
+  finally { timePending = false; }
+}
+async function pollFrames() {
+  if (framesPending) return;
+  framesPending = true;
+  try {
+    const data = await request("/api/frames");
+    for (let p = 0; p < 2; p++) {
+      const meta = data.panels[p], img = byId("eye-" + p);
+      if (meta === null) {
+        frameIds[p] = null; img.hidden = true; img.removeAttribute("src");
+        byId("frame-" + p).textContent = "No complete indexed panel";
+      } else if (frameIds[p] !== meta.frame) {
+        frameIds[p] = meta.frame;
+        img.src = "/frame/" + p + ".png?v=" + meta.frame; img.hidden = false;
+        byId("frame-" + p).textContent = "Frame " + meta.frame + " · virtual " + meta.virtual_ms + " ms";
+      }
+    }
+    byId("frame-error").textContent = "";
+  } catch(error) { byId("frame-error").textContent = error.message; }
+  finally { framesPending = false; }
+}
+document.querySelectorAll("button[data-action]").forEach(button =>
+  button.addEventListener("click", () => action(button)));
+for (let p = 0; p < 2; p++) {
+  byId("eye-" + p).addEventListener("error", () => {
+    frameIds[p] = null;
+    byId("frame-error").textContent = "Panel read failed; retrying on next poll";
+  });
+}
+byId("reconnect").addEventListener("click", hello);
+byId("counts").addEventListener("change", event => changeCounts(event.target.value));
+document.querySelectorAll("button[data-preset]").forEach(button =>
+  button.addEventListener("click", () => changeCounts(button.dataset.preset)));
+hello(); pollTime(); pollFrames();
+setInterval(pollTime, 750);
+setInterval(pollFrames, 1000);
+</script>
+</body>
+</html>

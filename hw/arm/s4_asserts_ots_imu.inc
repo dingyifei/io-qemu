@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* S5: build-time layout guard for OtsImuState (generated; the tables in s4_tables.inc were made from this layout) */
+_Static_assert(sizeof(struct OtsImuState) == 4152, "S4/S5: struct OtsImuState changed size; regenerate hw/arm/s4_tables.inc with scripts/s4-tables/gen_all.sh");
+_Static_assert(offsetof(struct OtsImuState, part) == 168, "S4/S5: OtsImuState.part moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, regs) == 176, "S4/S5: OtsImuState.regs moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, pointer) == 432, "S4/S5: OtsImuState.pointer moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, selected) == 433, "S4/S5: OtsImuState.selected moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, logn) == 436, "S4/S5: OtsImuState.logn moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, icm) == 440, "S4/S5: OtsImuState.icm moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, samples) == 441, "S4/S5: OtsImuState.samples moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, target) == 448, "S4/S5: OtsImuState.target moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, irq_pin) == 456, "S4/S5: OtsImuState.irq_pin moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, int1) == 464, "S4/S5: OtsImuState.int1 moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, int1_level) == 472, "S4/S5: OtsImuState.int1_level moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, timer) == 480, "S4/S5: OtsImuState.timer moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, timer_on) == 488, "S4/S5: OtsImuState.timer_on moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, fifo) == 489, "S4/S5: OtsImuState.fifo moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, fifo_head) == 4076, "S4/S5: OtsImuState.fifo_head moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, fifo_count) == 4080, "S4/S5: OtsImuState.fifo_count moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, cur) == 4084, "S4/S5: OtsImuState.cur moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, cnt_xl) == 4092, "S4/S5: OtsImuState.cnt_xl moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, cnt_g) == 4096, "S4/S5: OtsImuState.cnt_g moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, sample_n) == 4104, "S4/S5: OtsImuState.sample_n moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, words_total) == 4112, "S4/S5: OtsImuState.words_total moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, words_dropped) == 4120, "S4/S5: OtsImuState.words_dropped moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, reads_total) == 4128, "S4/S5: OtsImuState.reads_total moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, bursts) == 4136, "S4/S5: OtsImuState.bursts moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, burst_bytes) == 4144, "S4/S5: OtsImuState.burst_bytes moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, status_reads) == 4148, "S4/S5: OtsImuState.status_reads moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OtsImuState, parent_obj) == 0, "S4/S5: OtsImuState.parent_obj moved; regenerate hw/arm/s4_tables.inc");

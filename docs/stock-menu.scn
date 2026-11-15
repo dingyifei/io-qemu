@@ -1,0 +1,10 @@
+ours-scenario v1
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Example scenario for a stock launcher that waits for a phone (use it together with the virtual central, docs/central.md).
+# Use THIS file when your images carry fonts (the builder's --font-dir): the crown press at 35.2 s wakes the guest, the central connects about
+# 1 s later and the launcher opens its menu about 1 s after that. Without fonts use docs/stock-menu-nofont.scn (one more press).
+# The times are virtual and come from our own runs of one stock release. They are an example, not a property of the emulator: change them for
+# your firmware (docs/scenarios.md).
+# One knob click, then (2.2 s after the click's step) one crown press, then nothing: the run only waits to its stop time.
+step knob1 when time 33000 do knob +1
+step crown1 after knob1 when elapsed 2200 do crown press

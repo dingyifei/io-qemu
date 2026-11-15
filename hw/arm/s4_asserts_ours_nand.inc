@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* S5: build-time layout guard for OursNandState (generated; the tables in s4_tables.inc were made from this layout) */
+_Static_assert(sizeof(struct OursNandState) == 41504, "S4/S5: struct OursNandState changed size; regenerate hw/arm/s4_tables.inc with scripts/s4-tables/gen_all.sh");
+_Static_assert(offsetof(struct OursNandState, trace) == 1360, "S4/S5: OursNandState.trace moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, regs) == 1364, "S4/S5: OursNandState.regs moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, seen) == 5460, "S4/S5: OursNandState.seen moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, cmd_word) == 6484, "S4/S5: OursNandState.cmd_word moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, pending) == 6488, "S4/S5: OursNandState.pending moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, pend_cmd) == 6492, "S4/S5: OursNandState.pend_cmd moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, pend_txn) == 6496, "S4/S5: OursNandState.pend_txn moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, txbuf) == 6500, "S4/S5: OursNandState.txbuf moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, tx_len) == 22884, "S4/S5: OursNandState.tx_len moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, rxbuf) == 22888, "S4/S5: OursNandState.rxbuf moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, rx_pos) == 39272, "S4/S5: OursNandState.rx_pos moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, rx_len) == 39276, "S4/S5: OursNandState.rx_len moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, load_active) == 39280, "S4/S5: OursNandState.load_active moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, load_pos) == 39284, "S4/S5: OursNandState.load_pos moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, warned_rx_empty) == 39288, "S4/S5: OursNandState.warned_rx_empty moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, warned_load_overrun) == 39289, "S4/S5: OursNandState.warned_load_overrun moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, warned_aperture_write) == 39290, "S4/S5: OursNandState.warned_aperture_write moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, have_status) == 39291, "S4/S5: OursNandState.have_status moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, last_status) == 39292, "S4/S5: OursNandState.last_status moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, status_repeats) == 39296, "S4/S5: OursNandState.status_repeats moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, cache) == 39300, "S4/S5: OursNandState.cache moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, pages) == 41480, "S4/S5: OursNandState.pages moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, wel) == 41488, "S4/S5: OursNandState.wel moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, st_efail) == 41489, "S4/S5: OursNandState.st_efail moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, st_pfail) == 41490, "S4/S5: OursNandState.st_pfail moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, por_armed) == 41491, "S4/S5: OursNandState.por_armed moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, f_prot) == 41492, "S4/S5: OursNandState.f_prot moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, f_config) == 41493, "S4/S5: OursNandState.f_config moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, f_drive) == 41494, "S4/S5: OursNandState.f_drive moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, parent_obj) == 0, "S4/S5: OursNandState.parent_obj moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, ctrl_mr) == 816, "S4/S5: OursNandState.ctrl_mr moved; regenerate hw/arm/s4_tables.inc");
+_Static_assert(offsetof(struct OursNandState, cache_mr) == 1088, "S4/S5: OursNandState.cache_mr moved; regenerate hw/arm/s4_tables.inc");

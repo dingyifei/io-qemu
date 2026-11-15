@@ -1,0 +1,129 @@
+/* Register-file I2C slave for sensor identity probes (EMU-ONLY harness, off unless the machine creates it).
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * HARNESS ASSUMPTION H16: answers only the identity probe of each part: a 256-byte register file, one read-only identity register per part, writes stored, auto-increment,
+ * no measurement behaviour, no interrupts. Parts and their facts:
+ *   mmc5603nj  MEMSIC MMC5603NJ magnetometer: 7-bit address 0x30, Product ID register 0x39 reads 0x10 (datasheet Rev B, product ID 1, reset value 0x10).
+ *   aw21104    AWINIC AW21104 LED driver: 7-bit address 0x30, register 0x00 reads 0x40. Plain register file: no effect engine, no outputs.
+ *   w1161      AP light sensor: 7-bit address 0x48, register 0x3e reads 0xe6.
+ * Data registers read as 0 (or as written); status/done bits are not modelled. Env OURS_REGDEV_LOG=1 prints the first 600 register accesses. */
+#include "qemu/osdep.h"
+#include "s4_snapshot.h"
+#include "qemu/ours-envcache.h"
+#include "qemu/module.h"
+#include "qemu/timer.h"
+#include "qapi/error.h"
+#include "hw/qdev-properties.h"
+#include "hw/i2c/i2c.h"
+#include "migration/vmstate.h"
+
+#define TYPE_OTS_REGDEV "ots-regdev"
+OBJECT_DECLARE_SIMPLE_TYPE(OtsRegdevState, OTS_REGDEV)
+
+struct OtsRegdevState {
+    I2CSlave parent_obj;
+    char *part;
+    uint8_t regs[256];
+    uint8_t pointer;
+    bool selected;
+    int ro_reg;                       /* read-only identity register, -1 none */
+    unsigned logn;
+};
+
+static void regdev_log(OtsRegdevState *s, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
+static void regdev_log(OtsRegdevState *s, const char *fmt, ...)
+{
+    va_list ap;
+    if (!OURS_ENV_IS_SET("OURS_REGDEV_LOG") || s->logn >= 600) { return; }
+    s->logn++;
+    fprintf(stderr, "regdev: t=%" PRId64 "ms %s@0x%02x ", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000, s->part, I2C_SLAVE(s)->address);
+    va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+    fputc('\n', stderr);
+}
+
+static int regdev_event(I2CSlave *dev, enum i2c_event event)
+{
+    OtsRegdevState *s = OTS_REGDEV(dev);
+    if (event == I2C_START_SEND) {
+        s->selected = false;              /* the next written byte is the register pointer */
+    }
+    return 0;
+}
+
+static int regdev_send(I2CSlave *dev, uint8_t data)
+{
+    OtsRegdevState *s = OTS_REGDEV(dev);
+    if (!s->selected) {
+        s->pointer = data;
+        s->selected = true;
+        return 0;
+    }
+    if ((int)s->pointer == s->ro_reg) {
+        regdev_log(s, "write to identity reg 0x%02x = 0x%02x ignored", s->pointer, data);
+        s->pointer++;
+        return 0;
+    }
+    regdev_log(s, "write reg 0x%02x = 0x%02x", s->pointer, data);
+    s->regs[s->pointer++] = data;
+    return 0;
+}
+
+static uint8_t regdev_recv(I2CSlave *dev)
+{
+    OtsRegdevState *s = OTS_REGDEV(dev);
+    uint8_t reg = s->pointer++, v = s->regs[reg];
+    regdev_log(s, "read reg 0x%02x -> 0x%02x", reg, v);
+    return v;
+}
+
+static void regdev_realize(DeviceState *dev, Error **errp)
+{
+    OtsRegdevState *s = OTS_REGDEV(dev);
+    const char *p = s->part ? s->part : "";
+    const char *label;                /* number of the part's harness assumption (H16, H17, H20); implemented with this local, not with s->label (same printed text) */
+
+    if (!strcmp(p, "mmc5603nj")) {
+        s->ro_reg = 0x39; s->regs[0x39] = 0x10; label = "H16";
+    } else if (!strcmp(p, "w1161")) {
+        s->ro_reg = 0x3e; s->regs[0x3e] = 0xe6; label = "H20";
+    } else if (!strcmp(p, "aw21104")) {
+        s->ro_reg = 0x00; s->regs[0x00] = 0x40; label = "H17";
+    } else {
+        error_setg(errp, "ots-regdev: part must be mmc5603nj, w1161 or aw21104");
+        return;
+    }
+    regdev_log(s, "realized (HARNESS ASSUMPTION %s): identity reg 0x%02x = 0x%02x", label, s->ro_reg, s->regs[s->ro_reg]);
+}
+
+static Property regdev_props[] = {
+    DEFINE_PROP_STRING("part", OtsRegdevState, part),
+    DEFINE_PROP_END_OF_LIST(),
+};
+
+static const VMStateDescription vmstate_regdev = { .name = TYPE_OTS_REGDEV, .unmigratable = true };
+
+static void regdev_class_init(ObjectClass *klass, void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    I2CSlaveClass *ic = I2C_SLAVE_CLASS(klass);
+    dc->desc = "Sensor identity register file (HARNESS ASSUMPTION H16, H17, H20)";
+    dc->realize = regdev_realize;
+    dc->vmsd = s4_enabled() ? NULL : &vmstate_regdev; /* S4: the test devices are saved by the s4 section */
+    device_class_set_props(dc, regdev_props);
+    ic->event = regdev_event;
+    ic->send = regdev_send;
+    ic->recv = regdev_recv;
+}
+
+static const TypeInfo regdev_info = {
+    .name = TYPE_OTS_REGDEV,
+    .parent = TYPE_I2C_SLAVE,
+    .instance_size = sizeof(OtsRegdevState),
+    .class_init = regdev_class_init,
+};
+
+static void regdev_register_types(void) { type_register_static(&regdev_info); }
+type_init(regdev_register_types)
+
+/* S5 build-time layout guard (generated by scripts/s4-tables/gen_all.sh together with hw/arm/s4_tables.inc) */
+#include "s4_asserts_ots_regdev.inc"
