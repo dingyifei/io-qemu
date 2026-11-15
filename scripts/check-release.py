@@ -12,10 +12,12 @@ Checks (each prints PASS / FAIL / INFO / SKIP and counts):
       stock file), and text-encoded dumps (very long hex or base64 lines, long runs of hex lines); the stock upstream binaries
       are known by path AND git blob id from scripts/release-upstream-binaries.list; the prebuilt firmware blobs that the
       export leaves out (scripts/release-omitted.list) must not be present
+      the documentation screenshots are known by path AND sha256 from scripts/release-images.list and must carry no text chunks
+      (tEXt, zTXt, iTXt, eXIf, tIME); any other picture file fails
   (d) every file listed as ours as a WHOLE file (class OURS-NEW) that is source-like (source, scripts, documents, lists)
       has the SPDX line GPL-2.0-or-later
   (e) no .git, build/, .cache
-  (f) NOTICE, README-io-qemu.md, COPYING and the manifests are present
+  (f) NOTICE, README.md, COPYING and the manifests are present
   (g) the firmware-derived scan over OUR lines (whole files and hunks from scripts/release-ours.list). The hits are
       decided against the table of expected KEEP hits, scripts/keep-hits.tsv (made by scripts/gen-keep-table.py: path, kind
       of hit, count; no hit text). (g) FAILS on a hit in a file or of a kind that the table does not list, and on a count
@@ -82,6 +84,8 @@ BIN_LIST = 'scripts/release-upstream-binaries.list'
 OMIT_LIST = 'scripts/release-omitted.list'
 NOTICE_LIST = 'NOTICE-bes-qemu-files.txt'
 KEEP_TABLE = 'scripts/keep-hits.tsv'
+IMG_LIST = 'scripts/release-images.list'
+PNG_META = {b'tEXt', b'zTXt', b'iTXt', b'eXIf', b'tIME'}
 
 # Hex literals: 8 digits with a firmware-window top; all hex literals of 6 or more digits (suffix allowed) for --fw-words.
 HEX8 = re.compile(r'\b0[xX]([0-9a-fA-F]{8})(?![0-9a-fA-F])')
@@ -228,6 +232,23 @@ def dir_hash(items):
     for name, blob in sorted(items):
         h.update(('%s\0%s\n' % (name, blob)).encode('utf-8', 'surrogateescape'))
     return h.hexdigest()[:16]
+
+
+def png_meta_chunks(data):
+    """Names of the metadata chunks of a PNG (empty when it has none); None when it is not a well-formed PNG."""
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return None
+    pos, found, end = 8, [], False
+    while pos + 12 <= len(data):
+        n = struct.unpack('>I', data[pos:pos + 4])[0]
+        t = data[pos + 4:pos + 8]
+        if t in PNG_META:
+            found.append(t.decode('ascii'))
+        pos += 12 + n
+        if t == b'IEND':
+            end = True
+            break
+    return found if end and pos == len(data) else None
 
 
 def read_list(path):
@@ -468,6 +489,8 @@ def main():
     dir_rows = {r[1]: (int(r[2]), r[3]) for r in blobs_rows if r[0] == 'DIR' and len(r) >= 4}
     file_rows = {r[1]: r[2] for r in blobs_rows if r[0] == 'FILE' and len(r) >= 3}
     known = {r[0]: r[1] for r in read_list(os.path.join(root, BIN_LIST)) if len(r) >= 2}
+    images = {r[0]: r[1] for r in read_list(os.path.join(root, IMG_LIST)) if len(r) >= 2}
+    img_ok = 0
     omitted = {r[0] for r in read_list(os.path.join(root, OMIT_LIST))}
     listed = set(ours) | set(notice)
 
@@ -550,6 +573,19 @@ def main():
         if k:
             b_hits.append('%s (%d)' % (rel, k))
         # (c)
+        if rel in images:
+            meta = png_meta_chunks(data)
+            if hashlib.sha256(data).hexdigest() != images[rel]:
+                c_bad.append('%s (documentation screenshot differs from %s)' % (rel, IMG_LIST))
+            elif meta is None:
+                c_bad.append('%s (documentation screenshot is not a well-formed PNG)' % rel)
+            elif meta:
+                c_bad.append('%s (documentation screenshot has metadata chunks: %s)' % (rel, ', '.join(meta)))
+            else:
+                img_ok += 1
+            if len(data) > BIG:
+                c_bad.append('%s (documentation screenshot over 1 MiB)' % rel)
+            continue
         if is_known_bin:
             if len(data) > BIG:
                 big_info.append('%s (%.1f MB, known stock binary)' % (rel, len(data) / 1048576))
@@ -586,8 +622,8 @@ def main():
     R.result('b', 'no home path or user name (%d name(s) searched, plus the home directory and the Mac user-folder prefix)' % len(names), len(b_hits), b_hits)
     R.result('c', 'no firmware/NAND/snapshot/dump/frame files, no unexplained binary, no file over 1 MiB that is not stock, no pc-bios blob',
              len(c_bad), c_bad,
-             '0 hits (%d known stock binaries; %d non-stock text files read as UTF-8; %d omitted blobs named in %s, none present)' % (
-                 sum(1 for r in relset if r in known), nonstock_text, len(omitted), OMIT_LIST))
+             '0 hits (%d known stock binaries; %d documentation screenshots from %s; %d non-stock text files read as UTF-8; %d omitted blobs named in %s, none present)' % (
+                 sum(1 for r in relset if r in known), img_ok, IMG_LIST, nonstock_text, len(omitted), OMIT_LIST))
     for b in big_info:
         R.line('INFO', '     (c) over 1 MiB: %s' % b)
 
@@ -622,9 +658,9 @@ def main():
     R.result('e', 'no .git, build/, .cache, pycache, .DS_Store', len(e_bad), e_bad)
 
     # (f)
-    f_bad = [p for p in ('NOTICE', NOTICE_LIST, 'README-io-qemu.md', 'COPYING', 'README.rst', OURS_LIST, BLOBS_LIST, BIN_LIST, OMIT_LIST, KEEP_TABLE)
+    f_bad = [p for p in ('NOTICE', NOTICE_LIST, 'README.md', 'COPYING', 'README.rst', OURS_LIST, BLOBS_LIST, BIN_LIST, OMIT_LIST, KEEP_TABLE, IMG_LIST)
              if p not in relset]
-    R.result('f', 'NOTICE, NOTICE-bes-qemu-files.txt, README-io-qemu.md, COPYING, README.rst and the manifests are present', len(f_bad), f_bad,
+    R.result('f', 'NOTICE, NOTICE-bes-qemu-files.txt, README.md, COPYING, README.rst and the manifests are present', len(f_bad), f_bad,
              '0 missing')
 
     # (g)

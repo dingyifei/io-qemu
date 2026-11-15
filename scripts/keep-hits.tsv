@@ -4,8 +4,8 @@
 # No hit text and no firmware value is in this file: path, kind of hit, count, and a generic reason class.
 [KEEP]
 # path	kind	count	why
-README-io-qemu.md	firmware/product names	3	stock release number named in the documentation text (which release a check ran on); no firmware bytes
-README-io-qemu.md	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
+README.md	firmware/product names	10	stock release number named in the documentation text (which release a check ran on); no firmware bytes
+README.md	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
 docs/fwprofile.md	hex literals found in the firmware words	1	standard Arm memory map (SRAM and peripheral region bases)
 hw/arm/best1700.c	hex literals found in the firmware words	14	firmware peripheral addresses and the 4 MiB size bound of OURS_AP_SAVE (a generic size); the address tables are in the OWNER-PUBLISHED list (board wiring)
 hw/arm/best1700.c	string-match calls	1	our own option, protocol or environment words
@@ -54,6 +54,8 @@ hw/arm/s4_snapshot.c	string-match calls	1	our own option, protocol or environmen
 hw/arm/s4_snapshot.h	comment text found in the firmware strings	1	generic English wording (also found in the firmware strings by chance)
 hw/core/ptimer.c	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
 scripts/export-release.sh	literals found in the firmware	1	generic English wording (also found in the firmware strings by chance)
+scripts/release-images.list	firmware/product names	3	stock release number in the file names and captions of the documentation screenshots; no firmware bytes
+scripts/release-ours.list	firmware/product names	3	stock release number in the file names of the documentation screenshots (this manifest lists them); no firmware bytes
 target/arm/tcg/op_helper.c	literals found in the firmware	1	generic debug text
 tests/image/fixtures.py	hex literals found in the firmware words	4	generic constants (masks, sizes, round numbers, synthetic test values)
 tests/image/fixtures.py	literals found in the firmware	5	vendor OTA package schema names (interop; owner decision 2026-11-15: kept), and our own JSON keys

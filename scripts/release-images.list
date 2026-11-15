@@ -1,0 +1,9 @@
+# release-images.list: the documentation screenshots that this tree ships (README.md, NOTICE section 4). Written by hand.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# columns: path <TAB> sha256 <TAB> what it shows. check-release.py (c) accepts a picture file only when its path AND sha256 are listed
+# here and it has no PNG text/metadata chunks. Pictures are emulator renders, not captures of a device; no licence to any vendor
+# material is granted by them (NOTICE section 4).
+docs/images/carousel-stock-1.0.6.11.png	aa8387b0821515233ceb31bdd238775771e0af6f71a24798e6de8060c03da785	launcher card of a stock firmware; emulator frame, package run without font files
+docs/images/carousel-tmg12-c4.png	7e5212134937e726391297ef0bc9194693db1cecaec110538d0463d7cf59e758	launcher carousel of a patched build; emulator frame, package run without font files
+docs/images/pairing-prompt-stock-1.0.6.11.png	579e4fba5f63d149d3c8f98cf34468f9d2b0ac88aeb56cf19b7efb64b19c7f1c	pairing prompt of a stock firmware; emulator frame, package run without font files
+docs/images/webui.png	74289cd1c5b6cbf9d0c35e467c6836c90821b26678be9d99280aaaa4f598baed	local web UI page with a frame of the patched build; mock control socket (synthetic time)

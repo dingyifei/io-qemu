@@ -8,11 +8,31 @@ behaves on a desk, without the device.
 
 QEMU's own readme is `README.rst`; it stays as it is.
 
+## What it looks like
+
+![The launcher carousel of a stock 1.0.6.11 firmware](docs/images/carousel-stock-1.0.6.11.png)
+
+Stock 1.0.6.11, started from its own OTA package without font files: the launcher's first card. The label under the icon is drawn as a box because the font files are supplied by the user.
+
+![The launcher carousel of a TMG12 C4 build](docs/images/carousel-tmg12-c4.png)
+
+A TMG12 C4 build (a patched firmware, started from its own package without font files): the carousel with its nine entries.
+
+![The pairing prompt of a stock 1.0.6.11 firmware](docs/images/pairing-prompt-stock-1.0.6.11.png)
+
+Stock 1.0.6.11: the pairing prompt that appears while no phone is connected (the virtual central answers it; see `docs/central.md`). Chinese text is drawn as boxes because no font files were supplied.
+
+![The local web UI](docs/images/webui.png)
+
+The local web UI (`tools/webui`) in a browser, with a frame of the TMG12 C4 run above. This capture used the mock control socket of `tools/webui/mock_qb.py`, so the virtual time and the reply log on the page are synthetic. The page itself is as the tool draws it.
+
+All four pictures are renders of the stock firmware's own user interface by the emulator, shown by the owner's decision; no licence to any vendor material is granted by them (see `NOTICE` section 4).
+
 ## What is in this tree, and what is not
 
 - In: QEMU 8.2.10, a set of device models for the SoC and its peripherals, and our own models, hooks and tools.
-- **Not in: any firmware bytes.** There is no firmware, no flash or NAND image, no snapshot, no memory dump and no screen
-  capture in this tree. Whatever the emulator needs from a firmware package is read from your own package at run time, or
+- **Not in: any firmware bytes.** There is no firmware, no flash or NAND image, no snapshot and no memory dump in this tree. The only
+  pictures are the four screenshots in `docs/images/` (rendered frames of the emulator, listed below the introduction). Whatever the emulator needs from a firmware package is read from your own package at run time, or
   from a configuration file that you fill in.
 - **In, and written from reading firmware and device logs: hardware models.** The device models of this tree include
   register-level behaviour of peripherals, the wiring of the board, a model of the exchange memory of the Bluetooth LE

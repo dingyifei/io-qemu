@@ -26,7 +26,7 @@ Without `OURS_AIR` the central is off and costs nothing. `OURS_AIR`, `OURS_AIR_L
 first used; `OURS_AIR_GATT`, `_SMP`, `_SMP_DIST`, `_LATEBOND` and the `OURS_AIR_APP*` switches are read again at every connection (each CONNECT_IND);
 `OURS_AIR_ENC` is read at every connection and again when the firmware answers the feature request; `OURS_AIR_APP_RAWLOG` is read at the first frame
 it logs and `OURS_AIR_DROP` at the first connection event. It needs the controller core to run
-(`btc-real-boot=on`, `-smp 4`) and `OURS_BTC_IPC_HOST=2` as in the start line of `README-io-qemu.md`.
+(`btc-real-boot=on`, `-smp 4`) and `OURS_BTC_IPC_HOST=2` as in the start line of `README.md`.
 
 | Variable | Meaning |
 |---|---|
@@ -43,7 +43,7 @@ it logs and `OURS_AIR_DROP` at the first connection event. It needs the controll
 | `OURS_AIR_APP_ACKPROBE`, `_REQGEN`, `_SYSLOGREQ=1\|2`, `_DASHUPD=0..2`, `_DASHW=...`, `_RAWLOG=FILE` | read-only probes and a frame log; see the comments in `ours_btc_air.c` |
 | `OURS_AIR_DROP=N` | after N connection events the central goes silent, to exercise the controller's link-loss path |
 
-The start line that reached the menu of a stock release from its package alone is in `README-io-qemu.md` ("Stock launchers need a connected
+The start line that reached the menu of a stock release from its package alone is in `README.md` ("Stock launchers need a connected
 phone"); the scenario that presses the knob and the crown is `docs/stock-menu.scn` (images with fonts) or
 `docs/stock-menu-nofont.scn` (a package alone, no fonts: one more crown press; the README says why).
 

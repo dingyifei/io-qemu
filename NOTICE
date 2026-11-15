@@ -162,10 +162,14 @@ What this means for this repository:
 4. No firmware bytes; hardware models written from firmware reading
 -------------------------------------------------------------------
 
-This tree contains no firmware, no flash or NAND image, no snapshot, no memory
-dump and no screen capture of any device, and (see section 1) none of QEMU's own
-prebuilt firmware blobs. The emulator runs a firmware package that the user
-supplies from a device of their own; see README-io-qemu.md. Where the emulator
+This tree contains no firmware, no flash or NAND image, no snapshot and no memory
+dump, and (see section 1) none of QEMU's own prebuilt firmware blobs. It contains
+four screenshots (docs/images/, shown in README.md): frames of the user interface
+of a stock firmware and of a patched build that the emulator rendered while it ran
+a package, and a capture of the local web UI. They are not captures of a device.
+They were included by the owner's decision; no licence to any vendor material is
+granted or implied by them. The emulator runs a firmware package that the user
+supplies from a device of their own; see README.md. Where the emulator
 needs a value that comes from the firmware, it takes it from the user's own
 package or from a configuration file the user fills in.
 
