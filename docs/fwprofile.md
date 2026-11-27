@@ -10,7 +10,8 @@ The image builder tool writes the profile next to the images it builds from your
 package, and a template for the values only you can supply (see "Where the values come from").
 You can also write one by hand.  Nothing in this repository contains a firmware
 image.  The register-level models in `hw/arm` were written from observing how a guest uses the
-hardware; the files and symbols concerned are listed in `scripts/keep-hits.tsv`.  Values that
+hardware; the files and symbols concerned are listed in `scripts/keep-hits.tsv` under OWNER-PUBLISHED
+(published by the owner's decisions of 2026-11-15 and, for the chip models, 2026-11-26).  Values that
 belong to one firmware release come from the profile, not from the source.
 
 ## Behaviour
@@ -86,6 +87,8 @@ self-describing, and a later emulator version may read them.
 | `bth.gpio_gate0` | one address | same: where the guest finds the interrupt gate word of GPIO region 3 | fatal error naming the key | same |
 | `btc.regstub` | pairs: base, size, base, size, ... (up to 8) | the machine runs the BTC core (`btc-real-boot=on`): each pair becomes a flat read-back register file in the controller's address space.  `OURS_REGSTUB_BTC="base:size,..."`, when set, replaces this key | no stub is created | which register blocks the controller firmware touches is learned by running it |
 | `btc.selfclear` | pairs: word address, bit, ... (up to 8 pairs: a key holds at most 16 integers) | a stub made from `btc.regstub` or `OURS_REGSTUB_BTC` exists: that bit reads back clear right after the guest writes its word (a command bit that "completes instantly").  `OURS_SELFCLEAR="addr:bit,..."`, when set, replaces this key | no bit self-clears | same |
+| `dma2.base` | one address | `OURS_DMA2=1`: the base of the third DMA instance of the application core (H88 in `docs/scenarios.md`).  It must lie in the system peripheral window of that core (`BEST1700_SYS_PERIPH_BASE` and `_SIZE` in `hw/arm/best1700.c`), be aligned to the instance size (`BEST1700_DMA_SIZE`) and not be the base of DMA0 or DMA1 | fatal error naming the key | which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images |
+| `dma2.irq` | one integer | same: the interrupt line of that instance on the application core, below 128 and not the line of DMA0 or DMA1 | fatal error naming the key | same |
 
 An address in a value is written as a string, `"0x40001000"` (a made-up value), or as a decimal integer.
 

@@ -120,6 +120,41 @@ Each item is a property of this emulator and not of real hardware. They are numb
   pending queue holds 64 events; an action that does not fit waits and delays every later action. `rotate` is only the arithmetic above; how many counts
   a real turn makes is yours to say.
 
+## Machine switches a scenario can run with
+
+The switches of the README section "Chip reset, second boot image, extra DMA instance, NOR remap" are harness assumptions too.
+Each is off unless set; with all of them unset nothing below happens. Neither the scenario engine nor the frame counter has a
+reset hook, so the virtual clock, the frame numbers and the steps of a scenario carry on through a reset that `OURS_CHIP_RESET`
+keeps; a `time` trigger keeps counting from the start of the run.
+
+- **H86 (chip reset, `OURS_CHIP_RESET=1`).** The trigger is inferred, not read from hardware: the first write that sets bit 14
+  of the reset-set word (offset 0xc8) of the application core's always-on clock unit requests one system reset. Writes of that
+  bit before the reset has run are counted, not requested again. Kept across that reset (a guess; the device's behaviour is not
+  established): the whole boot-mode word (offset 0x38) of every core's always-on clock unit, all RAM, NOR and NAND contents, the
+  virtual clock and the PMU calendar. With `secure-boot=on` the `-kernel` image is a QEMU ROM blob that QEMU's loader writes
+  again at every system reset; for a kept reset the emulator copies the application flash aside first and writes it back after
+  the loader, so what the guest programmed survives. Reset as at start: everything else, including the PMU register file (its
+  connected devices stay) and the boot vectors. A reset the trap did not request (QMP `system_reset`, for example) takes the
+  old path and clears the boot-mode word too.
+- **H87 (second boot image, same switch).** A guess, not read from hardware: while bit 5 (the mode bit a first image can
+  leave set) of system-control register 0x8c is set, bit 7 reads 1, as if the hardware reported that mode in effect. Writes of
+  the two key values 0xcafe and 0x5fee to register 0 of a PMU chip select are not stored, so register 0 keeps the chip identity
+  that a guest reads at boot; nothing else is done with them.
+- **H88 (third DMA instance, `OURS_DMA2=1`).** A third instance of the general DMA controller on the application core: same
+  registers, six channels, the NAND port handled as on the first instance. Its base address and interrupt line come from the
+  profile keys `dma2.base` and `dma2.irq` (`docs/fwprofile.md`). Its secure attribute is taken to follow the first
+  controller's (a guess).
+- **H89 (NOR remap windows, `OURS_FLASH_REMAP=1`).** Four windows of the application core's NOR controller: window start at
+  +0x70, end (inclusive) at +0x80 and target at +0x90, four bytes apart for each window, and enable bits at +0xb0 (bit 0 for
+  remapping, bit 1 + n for window n). The effect is a guess: while a window is enabled, and start, end + 1 and target are
+  4 KiB aligned and inside the flash, reads and fetches of [start, end] through the cached and the non-cached flash view
+  return the bytes at target + (offset - start); programming and erase through the command path are not remapped; a change
+  takes effect at the register write and a reset of the controller clears it. A remap that a boot ROM would set up before
+  the guest runs is not modelled.
+
+`OURS_NAND_TRACE=3` is a diagnostic, not an assumption: it adds the controller's plain configuration registers to the NAND
+trace.
+
 ## Checking it
 
 `tests/ours/run-scn-test.sh` builds the parser and the trigger engine with address and undefined-behaviour checking and runs: the engine against

@@ -29,6 +29,10 @@ USER_KEYS = [
      "which register blocks the controller firmware touches is learned by running it"),
     ("btc.selfclear", "pairs: word address, bit, ...; a command bit that reads clear after a write",
      "same reason as btc.regstub"),
+    ("dma2.base", "one address; only with OURS_DMA2=1: base of the third AP DMA instance",
+     "which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images"),
+    ("dma2.irq", "one integer; only with OURS_DMA2=1: the AP interrupt line of that instance",
+     "same reason as dma2.base"),
 ]
 
 

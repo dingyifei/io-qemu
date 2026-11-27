@@ -36,9 +36,12 @@ All four pictures are renders of the stock firmware's own user interface by the 
   from a configuration file that you fill in.
 - **In, and written from reading firmware and device logs: hardware models.** The device models of this tree include
   register-level behaviour of peripherals, the wiring of the board, a model of the exchange memory of the Bluetooth LE
-  controller and the pixel formats of the GPU. They were written from reading the firmware and from logs of the device.
+  controller, the pixel formats of the GPU, and the chip models behind the chip reset, second boot image, extra DMA instance
+  and NOR remap switches. They were written from reading the firmware and from logs of the device.
   They hold what was learned, not bytes of a firmware. They are listed in `scripts/keep-hits.tsv` under OWNER-PUBLISHED:
-  the owner of this tree decided on 2026-11-15 that they are published (chip register behaviour is a hardware fact).
+  the owner of this tree decided on 2026-11-15 that they are published (chip register behaviour is a hardware fact), and on
+  2026-11-26 the same for the chip models. Some listed blocks were edited after they were listed; the table gives their
+  current lines.
 - **Not in: QEMU's prebuilt firmware blobs and ROM sources.** QEMU 8.2.10 ships binary firmware for other machines
   (`pc-bios/`) and the sources of some of it as git submodules (`roms/`). This emulator needs none of it, and neither is in
   this tree (`roms/` is an empty folder). They are in the QEMU 8.2.10 release (`qemu-8.2.10.tar.xz` from download.qemu.org);
@@ -183,6 +186,7 @@ keys it cannot know are **yours to supply**, from the template:
 | `bth.gpio_gate0` | one address, same condition |
 | `btc.regstub` | base and size pairs: read-back register files in the controller core's address space (the variable `OURS_REGSTUB_BTC` replaces it) |
 | `btc.selfclear` | address and bit pairs: command bits that read back clear after the guest writes them (the variable `OURS_SELFCLEAR` replaces it) |
+| `dma2.base`, `dma2.irq` | address and interrupt line of a third DMA instance, needed only when you switch on `OURS_DMA2` (below) |
 
 You learn the values by running your firmware and reading its logs; none of them is in this repository. The profile bytes
 are part of the boot-snapshot key.
@@ -275,6 +279,36 @@ portable across builds. The table that describes the layout of the machine state
 is `8bf1085554da204c`; an earlier build had another), so a snapshot made by any earlier build of this emulator does not
 load here. Make your snapshots with the binary you keep.
 
+### Chip reset, second boot image, extra DMA instance, NOR remap
+
+These switches model what a guest does around a reset of the chip and when one boot image hands over to another. The first
+three are off unless set to exactly `1`, and any other value stops the start with an error; `OURS_NAND_TRACE` takes a level,
+read as a number (unset or 0 is off). With any of the first three set a boot snapshot (`OURS_S4`) is refused, because their
+state is not in the snapshot tables. They are harness
+assumptions, numbered H86 to H89 and described in `docs/scenarios.md`: what this emulator does, inferred from how a guest uses the
+hardware and not read from the silicon. With all of them unset the machine behaves as before.
+
+- **`OURS_CHIP_RESET=1`** (H86, H87). When the guest on the application core sets the chip-reset bit of its always-on clock
+  unit, the emulator performs one system reset that keeps the boot-mode word of the always-on unit, RAM, NOR (also inside a
+  `-kernel` image, which QEMU's loader would otherwise write again), NAND and the virtual clock; everything else is reset as at
+  start. The same switch lets a first boot image hand over to a second one: a status bit of the system-control mode register
+  follows the mode bit the first image leaves set, and the key values a guest writes to the PMU's identity register before a
+  reset are not stored, so that register keeps reading the chip identity. Run without `-no-reboot`, or the first reset ends the
+  run (the start banner warns). Each request prints one `ours-reset:` line, and each completed reset two (`done`, and
+  `AP NOR kept` with the number of NOR bytes it put back).
+- **`OURS_DMA2=1`** (H88). A third DMA instance on the application core, with the register layout of the first two and the
+  NAND controller's DMA port wired as on the first. Its base address and interrupt line are the profile keys `dma2.base` and
+  `dma2.irq`; without them the start stops with an error that names the key.
+- **`OURS_FLASH_REMAP=1`** (H89). The four remap windows of the application core's NOR controller: an enabled window makes
+  reads and instruction fetches of one flash range, through the cached and the non-cached flash view, return the bytes of
+  another range. Programming and erase are not redirected. Each change prints one `ours-remap:` line.
+- **`OURS_NAND_TRACE=3`.** The NAND controller trace (level 1: commands and registers, level 2: also the data aperture) also
+  logs every access to the controller's plain configuration registers.
+
+`tests/ours/test_best1700_chip_reset_qtest.py` checks the chip reset with synthetic images only (no firmware): run it with
+`MIBAND_BEST1700_QEMU=<path to qemu-system-arm> python3 tests/ours/test_best1700_chip_reset_qtest.py -v` from the top of the
+tree.
+
 ## Limits
 
 - **It is slow.** Expect about two host seconds per virtual second on a recent laptop (measured on one machine; yours will
@@ -305,8 +339,8 @@ owned by `root:root`, every member with the mtime of the commit, and checks that
   (`scripts/release-ours.list`); a file in no manifest, an edited stock file and a missing stock file fail;
 - (g) a scan of our own lines (whole files and our hunks) for firmware-derived content, decided against `scripts/keep-hits.tsv`,
   the table of the expected hits (path, kind and count, no hit text). It fails on a hit outside the table or above its counts, and it
-  prints the table's heading OWNER-PUBLISHED: hardware models and tables written from reading the firmware, listed there (the owner decided they are published) and not
-  changed. The scan needs two private inputs, because the firmware is yours: `--prov-scan FILE` (the firmware-name patterns) and
+  prints the table's heading OWNER-PUBLISHED: hardware models and tables written from reading the firmware, listed there (the owner decided on 2026-11-15
+  and 2026-11-26 that they are published) and counted, not scrubbed. The scan needs two private inputs, because the firmware is yours: `--prov-scan FILE` (the firmware-name patterns) and
   `--fw-words FILE`, which you make from your own images with `scripts/make-fw-words.py --out FILE IMAGE...`: it stores only hashes
   of the 32-bit words and printable strings of your images. With it, (g) counts every hex literal of 6 or more digits (suffixes
   and comments included) and compares it with those words, and compares string literals and comments with those strings.

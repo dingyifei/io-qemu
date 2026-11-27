@@ -23,6 +23,8 @@
 #define FIFO_DEPTH      16
 #define TRANSFER_NS     1000
 
+void (*best1700_flash_reg_watch)(Best1700FlashState *s, hwaddr offset, uint32_t value);
+
 static void reject(Best1700FlashState *s, const char *reason)
 {
     if (!s->failed) {
@@ -466,6 +468,9 @@ static void flash_write(void *opaque, hwaddr offset, uint64_t value, unsigned si
         break;
     default:
         s->regs[offset / 4] = value;
+        if (best1700_flash_reg_watch) {
+            best1700_flash_reg_watch(s, offset, value);
+        }
         break;
     }
 }
@@ -500,6 +505,9 @@ void best1700_flash_reset(Best1700FlashState *s)
     s->rx_count = s->rx_head = s->rx_needed = 0;
     for (unsigned i = 0; i < s->die_count && i < 2; i++) {
         best1700_nor_reset(&s->dies[i]);
+    }
+    if (best1700_flash_reg_watch) {
+        best1700_flash_reg_watch(s, 0xb0, 0);
     }
 }
 

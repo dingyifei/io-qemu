@@ -137,6 +137,7 @@ JSON; numbers are integers or strings such as `"0x1000"`; unknown keys are refus
 | `nor.tail_size` | how far a guest copy runs past the end of the flash is a property of the guest's own code, seen as a bus fault in the log; the package does not state it |
 | `bth.gpio_status_base`, `bth.gpio_gate0` | the BTH image keeps these addresses in a table inside its code; the builder does not decode code images |
 | `btc.regstub`, `btc.selfclear` | which register blocks the controller firmware touches, and which command bit it expects to clear, is learned by running it |
+| `dma2.base`, `dma2.irq` | which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images |
 
 `docs/fwprofile.md` explains each key and what the emulator does without it.
 

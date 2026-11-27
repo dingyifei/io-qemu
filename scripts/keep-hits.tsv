@@ -7,7 +7,7 @@
 README.md	firmware/product names	10	stock release number named in the documentation text (which release a check ran on); no firmware bytes
 README.md	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
 docs/fwprofile.md	hex literals found in the firmware words	1	standard Arm memory map (SRAM and peripheral region bases)
-hw/arm/best1700.c	hex literals found in the firmware words	14	firmware peripheral addresses and the 4 MiB size bound of OURS_AP_SAVE (a generic size); the address tables are in the OWNER-PUBLISHED list (board wiring)
+hw/arm/best1700.c	hex literals found in the firmware words	16	firmware peripheral addresses and the 4 MiB size bound of OURS_AP_SAVE (a generic size); the address tables are in the OWNER-PUBLISHED list (board wiring); the offset of the non-cached flash alias in the NOR remap model (2 hits; the same published offset as docs/fwprofile.md)
 hw/arm/best1700.c	string-match calls	1	our own option, protocol or environment words
 hw/arm/best1700_btc_baseband.c	hex literals found in the firmware words	2	generic constants (masks, sizes, round numbers, synthetic test values)
 hw/arm/best1700_flash.c	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
@@ -68,6 +68,9 @@ tests/ours/kat_test.c	string-match calls	1	plain diagnostic text of our own test
 tests/ours/scn_test.c	fw-window address	1	synthetic test value
 tests/ours/scn_test.c	literals found in the firmware	3	generic words (HTTP headers, our own JSON keys, error wording)
 tests/ours/scn_test.c	string-match calls	3	our own scenario-file keywords
+tests/ours/test_best1700_chip_reset_qtest.py	fw-window address	4	the machine's own published default entry addresses (hw/arm/best1700.c defaults) used by the synthetic test images
+tests/ours/test_best1700_chip_reset_qtest.py	hex literals found in the firmware words	23	published board addresses and machine defaults (the flash window and its alias, peripheral bases and default code offsets of hw/arm/best1700.c), generic masks and synthetic test values
+tests/ours/test_best1700_chip_reset_qtest.py	literals found in the firmware	1	QEMU's own QMP command names (generic words, also found in the firmware strings by chance)
 tools/image/README.md	literals found in the firmware	1	generic words (HTTP headers, our own JSON keys, error wording)
 tools/image/ota_image/build.py	literals found in the firmware	18	generic words (HTTP headers, our own JSON keys, error wording)
 tools/image/ota_image/cli.py	literals found in the firmware	2	generic words (HTTP headers, our own JSON keys, error wording)
@@ -86,28 +89,52 @@ tools/webui/server.py	literals found in the firmware	8	generic words (HTTP heade
 tools/webui/test_knob.js	literals found in the firmware	3	generic words (HTTP headers, our own JSON keys, error wording)
 tools/webui/test_webui.py	literals found in the firmware	15	generic words (HTTP headers, our own JSON keys, error wording)
 [OWNER-PUBLISHED]
-# Register-level behaviour models, board wiring, the BLE controller exchange-memory model and GPU/format tables that were written
-# from reading firmware and device logs: listed and counted only. The owner decided on 2026-11-15 that they are published;
-# nothing here was changed or removed. A symbol is a function, an array table, "func/var"
-# (a static table inside a function), "*" (the whole file) or "L<first>-<last>" (a line range).
+# Register-level behaviour models, board wiring, the BLE controller exchange-memory model, GPU/format tables and the chip models
+# (chip reset, second-image boot, third DMA instance, NOR remap) that were written from reading firmware and device logs: listed
+# and counted, not scrubbed. The owner decided on 2026-11-15 that the models listed then are published, and on 2026-11-26 the
+# same for the chip models (kind "chip model (2026-11-26)"). A listed block may have been edited since it was listed (the NAND DMA
+# block was, for the third DMA instance); the line count is measured in the current tree. A symbol is a function, an array table,
+# "func/var" (a static table inside a function), "*" (the whole file) or "L<first>-<last>" (a line range, kept as written: when
+# code above it moves, the range is updated through --open).
 # path	symbol	lines	kind
-hw/arm/best1700.c	L1295-1405	111	NAND controller model
-hw/arm/best1700.c	L178-181	4	NAND controller model
-hw/arm/best1700.c	L3425-3632	208	BLE controller exchange-memory model
-hw/arm/best1700.c	L3929-3943	15	board wiring
-hw/arm/best1700.c	L4373-4375	3	board wiring
-hw/arm/best1700.c	L4475-4477	3	NAND controller model
-hw/arm/best1700.c	L4578-4590	13	board wiring
-hw/arm/best1700.c	L4705-4784	80	board wiring
+hw/arm/best1700.c	L1077-1078	2	chip model (2026-11-26)
+hw/arm/best1700.c	L1107-1114	8	chip model (2026-11-26)
+hw/arm/best1700.c	L1226-1231	6	chip model (2026-11-26)
+hw/arm/best1700.c	L1282-1287	6	chip model (2026-11-26)
+hw/arm/best1700.c	L1338-1448	111	NAND controller model
+hw/arm/best1700.c	L179-182	4	NAND controller model
+hw/arm/best1700.c	L183-201	19	chip model (2026-11-26)
+hw/arm/best1700.c	L2806-3018	213	chip model (2026-11-26)
+hw/arm/best1700.c	L3023-3024	2	chip model (2026-11-26)
+hw/arm/best1700.c	L3032-3041	10	chip model (2026-11-26)
+hw/arm/best1700.c	L3063-3067	5	chip model (2026-11-26)
+hw/arm/best1700.c	L3139-3141	3	chip model (2026-11-26)
+hw/arm/best1700.c	L3703-3910	208	BLE controller exchange-memory model
+hw/arm/best1700.c	L4207-4221	15	board wiring
+hw/arm/best1700.c	L4651-4653	3	board wiring
+hw/arm/best1700.c	L4753-4755	3	NAND controller model
+hw/arm/best1700.c	L4856-4868	13	board wiring
+hw/arm/best1700.c	L4983-5062	80	board wiring
+hw/arm/best1700.c	L5063-5111	49	chip model (2026-11-26)
 hw/arm/best1700.c	ours_bth_gpdma_periph_ready	14	board wiring
+hw/arm/best1700_aon.c	L30-32	3	chip model (2026-11-26)
+hw/arm/best1700_aon.c	L335-338	4	chip model (2026-11-26)
+hw/arm/best1700_aon.h	L69-76	8	chip model (2026-11-26)
 hw/arm/best1700_btc_baseband.c	L1133-1181	49	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	L982-985	4	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	ours_clock_at	11	register-level model
 hw/arm/best1700_btc_baseband.c	ours_et_kick	42	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	ours_et_run	95	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	ours_state_dump	43	register-level model
+hw/arm/best1700_flash.c	L26-26	1	chip model (2026-11-26)
+hw/arm/best1700_flash.c	L471-473	3	chip model (2026-11-26)
+hw/arm/best1700_flash.c	L509-511	3	chip model (2026-11-26)
+hw/arm/best1700_flash.h	L51-52	2	chip model (2026-11-26)
 hw/arm/best1700_gpio.c	gpio_log_pin	6	board wiring
 hw/arm/best1700_ispi.c	L157-243	87	register-level model
+hw/arm/best1700_ispi.c	L245-245	1	chip model (2026-11-26)
+hw/arm/best1700_ispi.c	L405-417	13	chip model (2026-11-26)
+hw/arm/best1700_ispi.h	L39-41	3	chip model (2026-11-26)
 hw/arm/max17335.c	L3-16	14	register-level model
 hw/arm/max17335.c	mx_realize	21	register-level model
 hw/arm/max17335.c	mx_recv	11	register-level model
@@ -139,7 +166,7 @@ hw/arm/ours_lcdc.c	L75-91	17	register-level model
 hw/arm/ours_lcdc.c	lcdc_frame	107	register-level model
 hw/arm/ours_lcdc.c	lcdc_write	18	register-level model
 hw/arm/ours_lcdc.c	ours_lcdc_create	61	register-level model
-hw/arm/ours_nand.c	*	1045	NAND controller model
+hw/arm/ours_nand.c	*	1051	NAND controller model
 hw/arm/ours_nand.h	*	42	NAND controller model
 hw/arm/ours_pmic77713.c	*	96	register-level model
 hw/arm/ours_pmic77713_core.h	*	56	register-level model

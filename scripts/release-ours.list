@@ -6,9 +6,9 @@
 #   removed, old_ranges: how many lines of the reference file (the bes-qemu file, or the QEMU file) we changed or removed,
 #   and which lines of the reference file they are ("-" = none); a pure insertion has no old line
 # classes: OURS-NEW (whole file), UPSTREAM-MOD-OURS (our hunks in a QEMU file), 3P-MODIFIED-BY-US (our hunks in a bes-qemu file)
-OURS-NEW	NOTICE	225	-	-	-
+OURS-NEW	NOTICE	229	-	-	-
 OURS-NEW	NOTICE-bes-qemu-files.txt	247	-	-	-
-OURS-NEW	README.md	322	-	-	-
+OURS-NEW	README.md	356	-	-	-
 UPSTREAM-MOD-OURS	accel/tcg/cputlb.c	3040	1981-2002,2024-2026,2574-2576	-	-
 UPSTREAM-MOD-OURS	accel/tcg/icount-common.c	528	163-188	-	-
 UPSTREAM-MOD-OURS	accel/tcg/tcg-accel-ops-icount.c	213	69-101,105-110,114-117,132-134,206-213	1	72-72
@@ -16,19 +16,21 @@ UPSTREAM-MOD-OURS	accel/tcg/tcg-accel-ops-rr.c	375	65-77,110-118,235-244,257-259
 UPSTREAM-MOD-OURS	accel/tcg/translate-all.c	729	49-49,297-297,316-318,324-326,330-364,399-402,433-444	3	296-296,387-388
 UPSTREAM-MOD-OURS	accel/tcg/translator.c	398	15-15,144-145,201-222	3	198-200
 OURS-NEW	docs/central.md	61	-	-	-
-OURS-NEW	docs/fwprofile.md	120	-	-	-
+OURS-NEW	docs/fwprofile.md	123	-	-	-
 OURS-NEW	docs/images/carousel-stock-1.0.6.11.png	5	-	-	-
 OURS-NEW	docs/images/carousel-tmg12-c4.png	8	-	-	-
 OURS-NEW	docs/images/pairing-prompt-stock-1.0.6.11.png	9	-	-	-
 OURS-NEW	docs/images/webui.png	124	-	-	-
 OURS-NEW	docs/nor-image.md	33	-	-	-
-OURS-NEW	docs/scenarios.md	127	-	-	-
+OURS-NEW	docs/scenarios.md	162	-	-	-
 OURS-NEW	docs/stock-menu-nofont.scn	10	-	-	-
 OURS-NEW	docs/stock-menu.scn	10	-	-	-
 3P-MODIFIED-BY-US	hw/arm/aw86225.c	435	4-4,415-415	1	414-414
 3P-MODIFIED-BY-US	hw/arm/bes1806p.c	189	4-4,179-179	1	178-178
 3P-MODIFIED-BY-US	hw/arm/bes_runtime_config.c	209	13-13,123-123	-	-
-3P-MODIFIED-BY-US	hw/arm/best1700.c	5195	12-12,15-15,61-61,65-67,79-79,178-181,270-270,346-357,403-403,437-437,1263-1268,1295-1405,1421-1422,1426-1430,1441-1444,1456-1458,1624-1633,2026-2026,2046-2046,2076-2085,2096-2096,2377-2377,2576-2586,2592-2592,2597-2597,2761-2762,2844-2844,2945-2954,3173-3194,3207-3208,3298-3299,3425-3632,3668-3687,3707-3722,3732-3743,3794-3827,3901-3907,3932-3945,3947-3959,3961-3961,4043-4365,4376-4376,4408-4412,4475-4505,4549-4549,4578-4590,4612-4615,4618-4622,4659-4660,4705-4784,4929-4933,5124-5125,5193-5195	16	1281-1284,1306-1306,1472-1473,1866-1866,2403-2404,2410-2410,2415-2415,3416-3418,3697-3697
+3P-MODIFIED-BY-US	hw/arm/best1700.c	5522	12-12,15-15,33-33,62-62,66-68,80-80,179-201,290-290,366-377,423-423,457-457,1077-1079,1107-1114,1224-1224,1226-1231,1266-1266,1282-1287,1291-1291,1306-1311,1315-1315,1338-1448,1452-1452,1464-1465,1467-1467,1469-1473,1484-1487,1499-1501,1542-1542,1549-1549,1575-1575,1579-1579,1600-1600,1608-1608,1627-1627,1638-1638,1649-1649,1652-1652,1656-1656,1660-1660,1663-1663,1667-1676,1682-1682,1684-1684,1702-1702,1706-1706,1752-1752,1757-1757,1769-1769,1787-1787,2069-2069,2089-2089,2119-2128,2139-2139,2420-2420,2619-2629,2635-2635,2640-2640,2804-3019,3023-3025,3032-3041,3063-3067,3119-3119,3139-3141,3223-3232,3451-3472,3485-3486,3576-3577,3703-3910,3946-3965,3985-4000,4010-4021,4072-4105,4179-4185,4210-4223,4225-4237,4239-4239,4321-4643,4654-4654,4686-4690,4753-4783,4827-4827,4856-4868,4890-4893,4896-4900,4937-4938,4983-5111,5256-5260,5451-5452,5520-5522	43	1167-1167,1203-1203,1222-1222,1240-1240,1266-1266,1279-1279,1281-1284,1306-1306,1347-1347,1354-1354,1380-1380,1384-1384,1405-1405,1413-1413,1432-1432,1443-1443,1454-1454,1457-1457,1461-1461,1465-1465,1468-1468,1472-1473,1479-1479,1481-1481,1499-1499,1503-1503,1549-1549,1554-1554,1566-1566,1584-1584,1866-1866,2403-2404,2410-2410,2415-2415,3416-3418,3697-3697
+3P-MODIFIED-BY-US	hw/arm/best1700_aon.c	457	30-33,335-338	-	-
+3P-MODIFIED-BY-US	hw/arm/best1700_aon.h	79	68-76	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_btc_aon.c	79	4-4,11-13,37-37	1	33-33
 3P-MODIFIED-BY-US	hw/arm/best1700_btc_baseband.c	1814	6-6,12-14,236-252,333-336,592-594,718-975,982-985,1118-1118,1133-1181,1656-1661,1742-1746,1760-1769	1	828-828
 3P-MODIFIED-BY-US	hw/arm/best1700_btc_baseband.h	116	81-98	-	-
@@ -43,14 +45,15 @@ OURS-NEW	hw/arm/best1700_btc_lenient.h	15	-	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_bth_power.c	417	4-4,36-38,219-219	1	215-215
 3P-MODIFIED-BY-US	hw/arm/best1700_dma.c	394	6-6,8-8,62-68,70-70,104-111,209-216,270-280,365-370	2	61-61,245-245
 3P-MODIFIED-BY-US	hw/arm/best1700_dma.h	53	21-23,37-38,49-49	-	-
-3P-MODIFIED-BY-US	hw/arm/best1700_flash.c	593	11-11,46-131,236-279,286-301,527-542	-	-
-3P-MODIFIED-BY-US	hw/arm/best1700_flash.h	52	33-43	-	-
+3P-MODIFIED-BY-US	hw/arm/best1700_flash.c	601	11-11,26-27,48-133,238-281,288-303,471-473,509-511,535-550	-	-
+3P-MODIFIED-BY-US	hw/arm/best1700_flash.h	54	33-43,51-52	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_gpio.c	296	7-7,49-52,56-63,74-77,91-91,107-107,115-120,164-176,241-241	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_gpio.h	62	54-56	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_hifi4_endpoint.c	1258	8-8,886-886,1013-1013	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_i2c.c	410	7-7,10-10,65-69,168-168,172-172,184-195,208-208,248-248,264-265,277-279,292-292,315-315,350-351,353-354	8	161-161,165-165,189-189,229-229,245-246,292-292,327-327
 3P-MODIFIED-BY-US	hw/arm/best1700_i2c.h	34	12-12,24-25	1	23-23
-3P-MODIFIED-BY-US	hw/arm/best1700_ispi.c	423	3-4,8-8,156-244,248-251,377-382,411-416	-	-
+3P-MODIFIED-BY-US	hw/arm/best1700_ispi.c	434	3-4,8-8,156-246,250-253,379-384,405-416,422-427	3	301-303
+3P-MODIFIED-BY-US	hw/arm/best1700_ispi.h	51	39-42	-	-
 OURS-NEW	hw/arm/best1700_nor_fail.h	208	-	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_sys_bth_ipc.c	258	10-11,108-123	-	-
 3P-MODIFIED-BY-US	hw/arm/best1700_uart.c	562	4-7,9-9,157-270,275-279,291-296,298-298,300-344,429-431	11	167-171,173-176,178-179
@@ -78,7 +81,7 @@ OURS-NEW	hw/arm/ours_lcdc.c	708	-	-	-
 OURS-NEW	hw/arm/ours_le_ccm.c	131	-	-	-
 OURS-NEW	hw/arm/ours_le_ccm.h	28	-	-	-
 OURS-NEW	hw/arm/ours_live.h	31	-	-	-
-OURS-NEW	hw/arm/ours_nand.c	1045	-	-	-
+OURS-NEW	hw/arm/ours_nand.c	1051	-	-	-
 OURS-NEW	hw/arm/ours_nand.h	42	-	-	-
 OURS-NEW	hw/arm/ours_pmic77713.c	96	-	-	-
 OURS-NEW	hw/arm/ours_pmic77713_core.h	56	-	-	-
@@ -101,7 +104,7 @@ OURS-NEW	hw/arm/s4_asserts_ours_nand.inc	35	-	-	-
 OURS-NEW	hw/arm/s4_asserts_ours_regstub.inc	12	-	-	-
 OURS-NEW	hw/arm/s4_codeid.h	167	-	-	-
 OURS-NEW	hw/arm/s4_guard.h	1020	-	-	-
-OURS-NEW	hw/arm/s4_snapshot.c	1732	-	-	-
+OURS-NEW	hw/arm/s4_snapshot.c	1744	-	-	-
 OURS-NEW	hw/arm/s4_snapshot.h	43	-	-	-
 OURS-NEW	hw/arm/s4_tables.inc	172	-	-	-
 UPSTREAM-MOD-OURS	hw/core/ptimer.c	498	10-11,127-132,167-172	1	125-125
@@ -115,19 +118,19 @@ UPSTREAM-MOD-OURS	include/sysemu/cpu-timers.h	94	53-55	-	-
 UPSTREAM-MOD-OURS	include/tcg/tcg.h	1085	750-765	-	-
 UPSTREAM-MOD-OURS	meson.build	4453	163-164	1	163-163
 UPSTREAM-MOD-OURS	pc-bios/meson.build	116	105-112	1	105-105
-OURS-NEW	scripts/check-release.py	790	-	-	-
+OURS-NEW	scripts/check-release.py	791	-	-	-
 OURS-NEW	scripts/check-release.sh	37	-	-	-
 OURS-NEW	scripts/export-release.sh	54	-	-	-
 OURS-NEW	scripts/finish-binary.sh	50	-	-	-
-OURS-NEW	scripts/gen-keep-table.py	356	-	-	-
+OURS-NEW	scripts/gen-keep-table.py	361	-	-	-
 OURS-NEW	scripts/gen-release-ours.py	381	-	-	-
-OURS-NEW	scripts/keep-hits.tsv	145	-	-	-
+OURS-NEW	scripts/keep-hits.tsv	172	-	-	-
 OURS-NEW	scripts/make-fw-words.py	111	-	-	-
 OURS-NEW	scripts/refresh-keep.sh	44	-	-	-
-OURS-NEW	scripts/release-blobs.list	821	-	-	-
+OURS-NEW	scripts/release-blobs.list	818	-	-	-
 OURS-NEW	scripts/release-images.list	9	-	-	-
 OURS-NEW	scripts/release-omitted.list	71	-	-	-
-OURS-NEW	scripts/release-ours.list	192	-	-	-
+OURS-NEW	scripts/release-ours.list	196	-	-	-
 OURS-NEW	scripts/release-upstream-binaries.list	197	-	-	-
 OURS-NEW	scripts/repack-archive.py	51	-	-	-
 OURS-NEW	scripts/s4-tables/check_tables.sh	27	-	-	-
@@ -163,7 +166,8 @@ OURS-NEW	tests/ours/shim/qemu/log.h	9	-	-	-
 OURS-NEW	tests/ours/shim/qemu/osdep.h	13	-	-	-
 OURS-NEW	tests/ours/shim/qemu/timer.h	10	-	-	-
 OURS-NEW	tests/ours/shim/s4_snapshot.h	10	-	-	-
-OURS-NEW	tools/image/README.md	179	-	-	-
+OURS-NEW	tests/ours/test_best1700_chip_reset_qtest.py	339	-	-	-
+OURS-NEW	tools/image/README.md	180	-	-	-
 OURS-NEW	tools/image/build_image.py	12	-	-	-
 OURS-NEW	tools/image/ota_image/__init__.py	4	-	-	-
 OURS-NEW	tools/image/ota_image/build.py	567	-	-	-
@@ -174,7 +178,7 @@ OURS-NEW	tools/image/ota_image/errors.py	12	-	-	-
 OURS-NEW	tools/image/ota_image/fmt.py	56	-	-	-
 OURS-NEW	tools/image/ota_image/lfs.py	475	-	-	-
 OURS-NEW	tools/image/ota_image/package.py	156	-	-	-
-OURS-NEW	tools/image/ota_image/profile.py	93	-	-	-
+OURS-NEW	tools/image/ota_image/profile.py	97	-	-	-
 OURS-NEW	tools/image/ota_image/tables.py	185	-	-	-
 OURS-NEW	tools/image/ota_image/verify.py	124	-	-	-
 OURS-NEW	tools/render/README.md	17	-	-	-

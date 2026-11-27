@@ -30,6 +30,7 @@
 #include "qom/object.h"
 #include "sysemu/reset.h"
 #include "sysemu/sysemu.h"
+#include "sysemu/runstate-action.h"
 #include "miband_display_bridge.h"
 #include "miband_lcdc.h"
 #include "miband_gpu.h"
@@ -179,6 +180,25 @@ OBJECT_DECLARE_SIMPLE_TYPE(Best1700MachineState, MIBAND_BEST1700)
  * 0x40198008, the device pops RX bytes at its RX FIFO register +0x10. */
 #define BEST1700_NAND_DMA_PORT 0x40198008u
 #define BEST1700_NAND_RX_FIFO 0x40198010u
+/*
+ * HARNESS ASSUMPTION H88 (EMU-ONLY, off unless OURS_DMA2=1): a third general DMA
+ * instance on the AP core, with the same register layout and six channels as
+ * DMA0/DMA1.  Its base address and NVIC line are the profile keys dma2.base and
+ * dma2.irq (docs/fwprofile.md); the switch without them is a start error.  A
+ * guest that drives the NAND controller's RX/TX DMA through this instance gets
+ * the same NAND port handling as on DMA0.  GUESS: the secure attribute of this
+ * instance follows controller 0's policy.  State is file-scope (not in the S4
+ * tables; a snapshot with the switch set is refused).
+ */
+static hwaddr ours_dma2_offset;   /* dma2.base - BEST1700_SYS_PERIPH_BASE */
+static bool ours_dma2_on;
+static void *ours_dma2_core;
+static uint32_t ours_dma2_regs[BEST1700_DMA_REG_BYTES / sizeof(uint32_t)];
+static uint32_t ours_dma2_pending;
+static qemu_irq ours_dma2_irq;
+#define DMA_REGS(core, dma) ((dma) == 2 ? ours_dma2_regs : (core)->dma_regs[(dma)])
+#define DMA_PENDING(core, dma) (*((dma) == 2 ? &ours_dma2_pending : &(core)->dma_pending[(dma)]))
+#define DMA_COUNT(core) ((ours_dma2_on && (void *)(core) == ours_dma2_core) ? 3u : 2u)
 #define BEST1700_UART_SIZE 0x00001000u
 #define BEST1700_UART0_BASE 0x4000b000u
 #define BEST1700_UART1_BASE 0x4000c000u
@@ -1054,6 +1074,9 @@ static uint64_t best1700_fast_ticks(Best1700Core *core)
                                       NANOSECONDS_PER_SECOND);
 }
 
+/* H87 (set by ours_cr_arm only when OURS_CHIP_RESET=1): SYSCTRL 0x8c bit 7 reads 1 while bit 5 is set. */
+static bool ours_cr_sysctrl_8c;
+
 static uint64_t best1700_sysctrl_read(void *opaque, hwaddr addr, unsigned size)
 {
     Best1700Core *core = opaque;
@@ -1081,6 +1104,14 @@ static uint64_t best1700_sysctrl_read(void *opaque, hwaddr addr, unsigned size)
         value = best1700_fast_ticks(core);
     } else if ((addr & ~3u) == 0x28c) {
         value = best1700_fast_ticks(core) >> 32;
+    } else if ((addr & ~3u) == 0x8c && ours_cr_sysctrl_8c && (value & 0x20)) {
+        /* Second-image boot (HARNESS ASSUMPTION H87, GUESS, not read from
+         * hardware): bits 5/6 are taken to be a persistent boot mode that a
+         * first boot image can leave for a second one, and bit 7 the status
+         * bit the hardware sets once that mode is in effect, so bit 7 reads
+         * 1 while bit 5 is set.  ours_cr_sysctrl_8c is set only by
+         * ours_cr_arm (OURS_CHIP_RESET=1). */
+        value |= 0x80;
     } else if ((addr & ~3u) == 0x1ac) {
         /* Display, GPU, DSP0 and PSRAM bus transactions are synchronous in
          * this model, so quiescence can be acknowledged immediately.
@@ -1190,8 +1221,14 @@ static const MemoryRegionOps best1700_sysctrl_ops = {
     .valid.max_access_size = 4,
 };
 
-static bool best1700_dma_decode(hwaddr addr, unsigned *dma, hwaddr *offset)
+static bool best1700_dma_decode(void *core, hwaddr addr, unsigned *dma, hwaddr *offset)
 {
+    if (ours_dma2_on && core == ours_dma2_core &&
+        addr >= ours_dma2_offset && addr < ours_dma2_offset + BEST1700_DMA_SIZE) {
+        *dma = 2;
+        *offset = addr - ours_dma2_offset;
+        return true;
+    }
     if (addr >= BEST1700_DMA0_OFFSET &&
         addr < BEST1700_DMA0_OFFSET + BEST1700_DMA_SIZE) {
         *dma = 0;
@@ -1226,7 +1263,7 @@ static void best1700_dma_schedule(Best1700Core *core)
 
 static void best1700_dma_refresh_irq(Best1700Core *core, unsigned dma)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     uint32_t tc = 0, err = 0;
     for (unsigned channel = 0; channel < BEST1700_DMA_CHANNELS; channel++) {
         uint32_t cfg = regs[(BEST1700_DMA_CH_BASE +
@@ -1242,10 +1279,16 @@ static void best1700_dma_refresh_irq(Best1700Core *core, unsigned dma)
     regs[BEST1700_DMA_INT_TC_STATUS >> 2] = tc;
     regs[BEST1700_DMA_INT_ERR_STATUS >> 2] = err;
     regs[BEST1700_DMA_INT_STATUS >> 2] = tc | err;
+    if (dma == 2) {
+        if (ours_dma2_irq) {
+            qemu_set_irq(ours_dma2_irq, regs[BEST1700_DMA_INT_STATUS >> 2] != 0);
+        }
+        return;
+    }
     if (dma >= G_N_ELEMENTS(core->dma_irq) || !core->dma_irq[dma]) {
         return;
     }
-    if (core->dma_regs[dma][BEST1700_DMA_INT_STATUS >> 2]) {
+    if (DMA_REGS(core, dma)[BEST1700_DMA_INT_STATUS >> 2]) {
         qemu_irq_raise(core->dma_irq[dma]);
     } else {
         qemu_irq_lower(core->dma_irq[dma]);
@@ -1269,7 +1312,7 @@ static void best1700_ap_nand_rx_kick(void *opaque)
 static Best1700Uart *best1700_dma_rx_source(Best1700Core *core, unsigned dma,
                                           unsigned channel)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE + channel * BEST1700_DMA_CH_STRIDE;
     uint32_t cfg = regs[(base + BEST1700_DMA_CH_CFG) >> 2];
     unsigned request = (cfg >> 1) & 31;
@@ -1292,30 +1335,30 @@ static Best1700Uart *best1700_dma_rx_source(Best1700Core *core, unsigned dma,
     return NULL;
 }
 
-/* Flow 2 from the NAND controller's DMA port (AP, system DMA0 only). */
+/* Flow 2 from the NAND controller's DMA port (AP, system DMA0, or DMA2 when OURS_DMA2=1). */
 static bool best1700_dma_nand_rx(Best1700Core *core, unsigned dma,
                                  unsigned channel)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE + channel * BEST1700_DMA_CH_STRIDE;
     uint32_t cfg = regs[(base + BEST1700_DMA_CH_CFG) >> 2];
     uint32_t source = regs[(base + BEST1700_DMA_CH_SRC) >> 2];
 
-    return core->nand_rx_dma && dma == 0 && ((cfg >> 11) & 7) == 2 &&
+    return core->nand_rx_dma && (dma == 0 || dma == 2) && ((cfg >> 11) & 7) == 2 &&
            (source == BEST1700_NAND_DMA_PORT ||
             source == BEST1700_NAND_RX_FIFO);
 }
 
-/* Flow 1 into the NAND controller's DMA port (AP, system DMA0 only). */
+/* Flow 1 into the NAND controller's DMA port (AP, system DMA0, or DMA2 when OURS_DMA2=1). */
 static bool best1700_dma_nand_tx(Best1700Core *core, unsigned dma,
                                  unsigned channel)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE + channel * BEST1700_DMA_CH_STRIDE;
     uint32_t cfg = regs[(base + BEST1700_DMA_CH_CFG) >> 2];
     uint32_t dest = regs[(base + BEST1700_DMA_CH_DST) >> 2];
 
-    return core->nand_rx_dma && dma == 0 && ((cfg >> 11) & 7) == 1 &&
+    return core->nand_rx_dma && (dma == 0 || dma == 2) && ((cfg >> 11) & 7) == 1 &&
            dest == BEST1700_NAND_DMA_PORT;
 }
 
@@ -1323,7 +1366,7 @@ static bool best1700_dma_nand_tx(Best1700Core *core, unsigned dma,
 static bool best1700_dma_nand_rx_ready(Best1700Core *core, unsigned dma,
                                        unsigned channel)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE + channel * BEST1700_DMA_CH_STRIDE;
     uint32_t control = regs[(base + BEST1700_DMA_CH_CONTROL) >> 2];
 
@@ -1338,7 +1381,7 @@ static bool best1700_dma_transfer_repack(Best1700Core *core, unsigned dma,
                                          unsigned channel, MemTxAttrs attrs,
                                          bool nand_rx)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE + channel * BEST1700_DMA_CH_STRIDE;
     hwaddr src = regs[(base + BEST1700_DMA_CH_SRC) >> 2];
     hwaddr dst = regs[(base + BEST1700_DMA_CH_DST) >> 2];
@@ -1406,7 +1449,7 @@ bus_error:
 static bool best1700_dma_transfer(Best1700Core *core, unsigned dma,
                                   unsigned channel)
 {
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE +
                   channel * BEST1700_DMA_CH_STRIDE;
     hwaddr src = regs[(base + BEST1700_DMA_CH_SRC) >> 2];
@@ -1421,7 +1464,7 @@ static bool best1700_dma_transfer(Best1700Core *core, unsigned dma,
     bool nand_rx = best1700_dma_nand_rx(core, dma, channel);
     bool nand_port = nand_rx || best1700_dma_nand_tx(core, dma, channel);
     MemTxAttrs attrs = core->dma_sec ?
-        best1700_sec_hdma_attrs(core->dma_sec, dma) : MEMTXATTRS_UNSPECIFIED;
+        best1700_sec_hdma_attrs(core->dma_sec, dma == 2 ? 0 : dma) : MEMTXATTRS_UNSPECIFIED;   /* H88 GUESS: DMA2 follows controller 0 */
 
     /* Unequal widths are repacked by best1700_dma_transfer_repack(), for the
      * NAND controller port only; every other channel keeps the old rule. The
@@ -1496,14 +1539,14 @@ static bool best1700_dma_load_lli(Best1700Core *core, unsigned dma,
                                  unsigned channel, uint32_t lli)
 {
     uint8_t descriptor[BEST1700_DMA_DESCRIPTOR_BYTES];
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr base = BEST1700_DMA_CH_BASE +
                   channel * BEST1700_DMA_CH_STRIDE;
     /* Bit zero selects an AHB master, not an address bit.  Both masters use
      * the same guest address space; the descriptor itself is word aligned. */
     hwaddr address = lli & ~1u;
     MemTxAttrs attrs = core->dma_sec ?
-        best1700_sec_hdma_attrs(core->dma_sec, dma) : MEMTXATTRS_UNSPECIFIED;
+        best1700_sec_hdma_attrs(core->dma_sec, dma == 2 ? 0 : dma) : MEMTXATTRS_UNSPECIFIED;   /* H88 GUESS: DMA2 follows controller 0 */
 
     if ((address & 3) ||
         address > UINT32_MAX - (BEST1700_DMA_DESCRIPTOR_BYTES - 1) ||
@@ -1529,11 +1572,11 @@ static uint64_t best1700_dma_read(Best1700Core *core, hwaddr addr,
     hwaddr offset;
     uint32_t value;
 
-    if (!best1700_dma_decode(addr, &dma, &offset) ||
+    if (!best1700_dma_decode(core, addr, &dma, &offset) ||
         offset >= BEST1700_DMA_REG_BYTES) {
         return 0;
     }
-    value = core->dma_regs[dma][offset >> 2];
+    value = DMA_REGS(core, dma)[offset >> 2];
     if (core->dma_reads++ < 1024) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "best1700 %s DMA%u read offset=0x%06" HWADDR_PRIx
@@ -1554,7 +1597,7 @@ static void best1700_dma_complete(Best1700Core *core, unsigned dma,
                                   unsigned channel)
 {
     uint32_t bit = 1u << channel;
-    uint32_t *regs = core->dma_regs[dma];
+    uint32_t *regs = DMA_REGS(core, dma);
     hwaddr ch_cfg = BEST1700_DMA_CH_BASE +
                     channel * BEST1700_DMA_CH_STRIDE + BEST1700_DMA_CH_CFG;
     hwaddr ctrl = ch_cfg - BEST1700_DMA_CH_CFG + BEST1700_DMA_CH_CONTROL;
@@ -1562,7 +1605,7 @@ static void best1700_dma_complete(Best1700Core *core, unsigned dma,
     bool success = best1700_dma_transfer(core, dma, channel);
 
     if (success && (regs[ctrl >> 2] & 0xfff)) {
-        core->dma_pending[dma] |= bit;
+        DMA_PENDING(core, dma) |= bit;
         best1700_dma_refresh_irq(core, dma);
         return;
     }
@@ -1581,7 +1624,7 @@ static void best1700_dma_complete(Best1700Core *core, unsigned dma,
             if (success) {
                 /* Execute the loaded descriptor on the next timer tick.
                  * Circular chains must never spin inside one callback. */
-                core->dma_pending[dma] |= bit;
+                DMA_PENDING(core, dma) |= bit;
                 best1700_dma_refresh_irq(core, dma);
                 return;
             }
@@ -1592,7 +1635,7 @@ static void best1700_dma_complete(Best1700Core *core, unsigned dma,
     if (!success) {
         regs[BEST1700_DMA_RAW_ERR_STATUS >> 2] |= bit;
     }
-    core->dma_pending[dma] &= ~bit;
+    DMA_PENDING(core, dma) &= ~bit;
     regs[BEST1700_DMA_ENABLED_CHANNELS >> 2] &= ~bit;
     regs[ch_cfg >> 2] &= ~1u;
     best1700_dma_refresh_irq(core, dma);
@@ -1603,21 +1646,21 @@ static void best1700_dma_tick(void *opaque)
     Best1700Core *core = opaque;
     bool reschedule = false;
 
-    for (unsigned dma = 0; dma < 2; dma++) {
+    for (unsigned dma = 0; dma < DMA_COUNT(core); dma++) {
         for (unsigned channel = 0; channel < BEST1700_DMA_CHANNELS; channel++) {
             uint32_t bit = 1u << channel;
-            uint32_t cfg = core->dma_regs[dma][(BEST1700_DMA_CH_BASE +
+            uint32_t cfg = DMA_REGS(core, dma)[(BEST1700_DMA_CH_BASE +
                            channel * BEST1700_DMA_CH_STRIDE +
                            BEST1700_DMA_CH_CFG) >> 2];
             unsigned flow = (cfg >> 11) & 7;
-            if (!(core->dma_pending[dma] & bit)) {
+            if (!(DMA_PENDING(core, dma) & bit)) {
                 continue;
             }
             if (!(cfg & 1)) {
-                core->dma_pending[dma] &= ~bit;
+                DMA_PENDING(core, dma) &= ~bit;
                 continue;
             }
-            if (!(core->dma_regs[dma][BEST1700_DMA_CONFIG >> 2] & 1) ||
+            if (!(DMA_REGS(core, dma)[BEST1700_DMA_CONFIG >> 2] & 1) ||
                 (cfg & (1u << 18))) {
                 continue;
             }
@@ -1636,9 +1679,9 @@ static void best1700_dma_tick(void *opaque)
                     continue;
                 }
             }
-            core->dma_pending[dma] &= ~bit;
+            DMA_PENDING(core, dma) &= ~bit;
             best1700_dma_complete(core, dma, channel);
-            if (core->dma_pending[dma] & bit) {
+            if (DMA_PENDING(core, dma) & bit) {
                 Best1700Uart *uart = best1700_dma_rx_source(core, dma, channel);
                 reschedule |= !uart || best1700_uart_dma_rx_pending(uart);
             }
@@ -1656,11 +1699,11 @@ static void best1700_dma_write(Best1700Core *core, hwaddr addr,
     hwaddr offset;
     uint32_t *regs;
 
-    if (!best1700_dma_decode(addr, &dma, &offset) ||
+    if (!best1700_dma_decode(core, addr, &dma, &offset) ||
         offset >= BEST1700_DMA_REG_BYTES) {
         return;
     }
-    regs = core->dma_regs[dma];
+    regs = DMA_REGS(core, dma);
     if (core->dma_writes++ < 1024) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "best1700 %s DMA%u write offset=0x%06" HWADDR_PRIx
@@ -1706,12 +1749,12 @@ static void best1700_dma_write(Best1700Core *core, hwaddr addr,
             (reg & ~3u) == BEST1700_DMA_CH_CFG &&
             (regs[offset >> 2] & 1)) {
             regs[BEST1700_DMA_ENABLED_CHANNELS >> 2] |= 1u << channel;
-            core->dma_pending[dma] |= 1u << channel;
+            DMA_PENDING(core, dma) |= 1u << channel;
             best1700_dma_schedule(core);
         } else if (channel < BEST1700_DMA_CHANNELS &&
                    (reg & ~3u) == BEST1700_DMA_CH_CFG) {
             regs[BEST1700_DMA_ENABLED_CHANNELS >> 2] &= ~(1u << channel);
-            core->dma_pending[dma] &= ~(1u << channel);
+            DMA_PENDING(core, dma) &= ~(1u << channel);
         }
         best1700_dma_refresh_irq(core, dma);
     }
@@ -1723,7 +1766,7 @@ static uint64_t best1700_sys_periph_read(void *opaque, hwaddr addr,
     Best1700Core *core = opaque;
     unsigned dma;
     hwaddr dma_offset;
-    if (best1700_dma_decode(addr, &dma, &dma_offset)) {
+    if (best1700_dma_decode(core, addr, &dma, &dma_offset)) {
         return best1700_dma_read(core, addr, size);
     }
     if (core->sys_periph_reads++ < 512) {
@@ -1741,7 +1784,7 @@ static void best1700_sys_periph_write(void *opaque, hwaddr addr,
     Best1700Core *core = opaque;
     unsigned dma;
     hwaddr dma_offset;
-    if (best1700_dma_decode(addr, &dma, &dma_offset)) {
+    if (best1700_dma_decode(core, addr, &dma, &dma_offset)) {
         best1700_dma_write(core, addr, value, size);
         return;
     }
@@ -2760,14 +2803,241 @@ static void best1700_dsp_reset(Best1700MachineState *s)
 
 static void best1700_fa_adv_reset(Best1700MachineState *s);
 
+/*
+ * HARNESS ASSUMPTION H89 (EMU-ONLY, off unless OURS_FLASH_REMAP=1): remap windows of the AP NOR
+ * controller (BEST1700_FLASH_CTRL_BASE only; other controllers are ignored).  Register layout, four
+ * windows idx 0..3: +0x70+4*idx window start, +0x80+4*idx window end (inclusive), +0x90+4*idx target,
+ * all flash offsets; +0xb0 bit 0 enables remapping and bit (1 + idx) enables window idx.
+ * GUESS (not read from hardware): the effect.  With bit 0 and bit (1 + idx) set, and start, end + 1 and
+ * target 4 KiB aligned and inside the flash, reads and fetches through the controller's memory windows
+ * (the cached flash window and its non-cached alias 0x20000000 above it) at flash offsets [start, end]
+ * return the bytes at target + (offset - start); programming and erase through the command path are not
+ * remapped; a change takes effect at the register write; a reset of the controller clears it (its
+ * registers reset).  A remap that a boot ROM would set before the guest runs is not modelled.
+ */
+static Best1700FlashState *ours_remap_fs;   /* the AP NOR controller; other controllers are ignored */
+static Best1700Core *ours_remap_core;
+static MemoryRegion ours_remap_mr[4][2];
+static bool ours_remap_live[4];
+static uint32_t ours_remap_cur[4][3];
+
+static void ours_remap_watch(Best1700FlashState *fs, hwaddr offset, uint32_t value)
+{
+    Best1700Core *core = ours_remap_core;
+    uint32_t en = fs->regs[0xb0 / 4];
+
+    if (fs != ours_remap_fs) {
+        return;
+    }
+    if (offset != 0xb0 && !(offset >= 0x70 && offset < 0xa0)) {
+        return;
+    }
+    for (unsigned idx = 0; idx < 4; idx++) {
+        uint32_t start = fs->regs[(0x70 + 4 * idx) / 4];
+        uint32_t end = fs->regs[(0x80 + 4 * idx) / 4];
+        uint32_t target = fs->regs[(0x90 + 4 * idx) / 4];
+        bool want = (en & 1) && (en & (2u << idx)) && end >= start &&
+                    end < BEST1700_FLASH_SIZE && !(start & 0xfff) &&
+                    !((end + 1) & 0xfff) && !(target & 0xfff) &&
+                    target + (end - start) < BEST1700_FLASH_SIZE;
+        int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        if (want && ours_remap_live[idx] && ours_remap_cur[idx][0] == start &&
+            ours_remap_cur[idx][1] == end && ours_remap_cur[idx][2] == target) {
+            continue;
+        }
+        if (!want && !ours_remap_live[idx]) {
+            continue;
+        }
+        if (ours_remap_live[idx]) {
+            memory_region_del_subregion(&core->space, &ours_remap_mr[idx][0]);
+            memory_region_del_subregion(&core->space, &ours_remap_mr[idx][1]);
+            object_unparent(OBJECT(&ours_remap_mr[idx][0]));
+            object_unparent(OBJECT(&ours_remap_mr[idx][1]));
+            ours_remap_live[idx] = false;
+            fprintf(stderr, "ours-remap: idx %u off t=%" PRId64 ".%09" PRId64 " s (H89, effect GUESS)\n",
+                    idx, ns / 1000000000, ns % 1000000000);
+        }
+        if (want) {
+            char name[64];
+            for (unsigned w = 0; w < 2; w++) {
+                g_snprintf(name, sizeof(name), "ours-remap%u-%s", idx, w ? "nc" : "c");
+                memory_region_init_alias(&ours_remap_mr[idx][w], NULL, name, &core->flash,
+                                         target, (uint64_t)end - start + 1);
+                memory_region_add_subregion_overlap(&core->space,
+                    core->flash_base + (w ? 0x20000000u : 0) + start, &ours_remap_mr[idx][w], 1);
+            }
+            ours_remap_live[idx] = true;
+            ours_remap_cur[idx][0] = start;
+            ours_remap_cur[idx][1] = end;
+            ours_remap_cur[idx][2] = target;
+            fprintf(stderr, "ours-remap: idx %u on: flash 0x%06x..0x%06x reads 0x%06x.. t=%" PRId64 ".%09" PRId64
+                    " s (H89, effect GUESS)\n", idx, start, end, target, ns / 1000000000, ns % 1000000000);
+        }
+    }
+}
+
+/*
+ * Chip reset (HARNESS ASSUMPTION H86, EMU-ONLY, off unless OURS_CHIP_RESET=1).
+ * Trigger (INFERRED, not read from hardware): bit 14 of the reset-set word
+ * 0xc8 of the AP's AON CMU.  A write that sets it requests one system reset;
+ * further such writes before the reset is processed are counted, not
+ * requested again.  An earlier AON CMU 0x84 := 1 write is only noted in the
+ * request's log line.  Kept across the reset (GUESS: device
+ * behaviour not established): the whole AON CMU word 0x38 of every core's
+ * AON CMU copy, all RAM, NOR and NAND contents, the virtual clock and the
+ * PMU calendar statics.  Reset to defaults: everything best1700_reset already
+ * resets (all other AON CMU and PSC registers included), the PMU ISPI
+ * register file (best1700_ispi_init values, endpoints kept), the boot vectors.
+ */
+static struct {
+    bool on;
+    bool pending;
+    bool saw84;
+    unsigned requests;
+    unsigned repeats;
+    int64_t request_ns;
+} ours_cr;
+
+/*
+ * H86, OURS_CHIP_RESET=1 only: keep the AP NOR across a trapped reset.  The -kernel image is
+ * loaded by armv7m_load_kernel as a QEMU ROM blob; with secure-boot the flash is reached through the MPC
+ * view, so the blob is not a plain ROM region and hw/core/loader.c rom_reset() writes it again at every
+ * system reset: a word the guest programmed inside the -kernel range before the reset would read back as
+ * the loaded image's byte after it.  best1700_reset (registered before rom_reset)
+ * copies the AP NOR aside for a trapped reset; ours_cr_nor_restore (registered at the first request, so it
+ * runs after rom_reset) copies it back.  The tee image and the BTH/CP images are loaded by memcpy and were
+ * already kept.
+ */
+static Best1700MachineState *ours_cr_machine;
+static uint8_t *ours_cr_nor_copy;
+static bool ours_cr_nor_saved;
+static bool ours_cr_nor_handler;
+
+static void ours_cr_nor_restore(void *opaque)
+{
+    Best1700MachineState *s = opaque;
+    uint8_t *flash;
+    size_t diff = 0;
+
+    if (!ours_cr_nor_saved) {
+        return;
+    }
+    flash = memory_region_get_ram_ptr(&s->core[0].flash);
+    for (size_t i = 0; i < BEST1700_FLASH_SIZE; i++) {
+        diff += flash[i] != ours_cr_nor_copy[i];
+    }
+    memcpy(flash, ours_cr_nor_copy, BEST1700_FLASH_SIZE);
+    ours_cr_nor_saved = false;
+    fprintf(stderr, "ours-reset: AP NOR kept across the reset (%zu bytes undone after the loader's"
+            " ROM reset) (HARNESS ASSUMPTION H86)\n", diff);
+}
+
+static void ours_cr_aon_write(Best1700Aon *aon, hwaddr address,
+                              uint64_t value, unsigned size)
+{
+    unsigned shift = (address & 3) * 8;
+    uint32_t mask = (size == 1 ? 0xffu : size == 2 ? 0xffffu : UINT32_MAX)
+                    << shift;
+    uint32_t v = ((uint32_t)value << shift) & mask;
+    hwaddr word = address & ~(hwaddr)3;
+    int64_t ns;
+
+    if (word == 0x84 && (v & 1)) {
+        ours_cr.saw84 = true;
+        return;
+    }
+    if (word != 0xc8 || !(v & (1u << 14))) {
+        return;
+    }
+    if (ours_cr.pending) {
+        ours_cr.repeats++;
+        return;
+    }
+    ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (!ours_cr_nor_handler && ours_cr_machine) {   /* runs after rom_reset (registered later) */
+        qemu_register_reset(ours_cr_nor_restore, ours_cr_machine);
+        ours_cr_nor_handler = true;
+    }
+    ours_cr.pending = true;
+    ours_cr.requests++;
+    ours_cr.request_ns = ns;
+    fprintf(stderr, "ours-reset: request n=%u bootmode=%08" PRIx32
+            " t=%" PRId64 ".%09" PRId64 " s 0x84-seen=%d"
+            " (HARNESS ASSUMPTION H86)\n", ours_cr.requests,
+            aon->regs[0x38 >> 2], ns / 1000000000, ns % 1000000000,
+            ours_cr.saw84);
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+}
+
+static void ours_cr_arm(Best1700MachineState *s)
+{
+    const char *cr = getenv("OURS_CHIP_RESET");
+
+    if (!cr || !*cr) {
+        return;
+    }
+    if (strcmp(cr, "1") != 0) {
+        error_report("OURS_CHIP_RESET must be exactly 1 (or unset/empty for off), got '%s'", cr);
+        exit(1);
+    }
+    ours_cr.on = true;
+    ours_cr_machine = s;
+    ours_cr_sysctrl_8c = true;
+    best1700_ispi_reg0_keys_not_stored = true;
+    best1700_aon_watch_write = ours_cr_aon_write;
+    best1700_aon_watch = &s->core[0].aon_cmu;
+    fprintf(stderr, "ours-reset: armed: AP AON CMU 0xc8 bit 14 requests a system"
+            " reset; AON 0x38, RAM, NOR, NAND and the clock are kept;"
+            " SYSCTRL 0x8c bit 7 follows bit 5; PMU register 0 keys"
+            " 0xcafe/0x5fee not stored (HARNESS ASSUMPTIONS H86, H87)%s\n",
+            reboot_action == REBOOT_ACTION_SHUTDOWN ?
+            "; WARNING: -no-reboot is set, the first request ends the run" : "");
+}
+
+/* Called at the end of best1700_reset for a reset that ours_cr requested. */
+static void ours_cr_finish(Best1700MachineState *s, const uint32_t *keep38)
+{
+    Best1700IspiEndpoint endpoints[BEST1700_ISPI_CS_COUNT];
+    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    for (unsigned i = 0; i < BEST1700_CORE_COUNT; i++) {
+        s->core[i].aon_cmu.regs[0x38 >> 2] = keep38[i];
+        best1700_write_vectors(&s->core[i]);
+    }
+    memcpy(endpoints, s->ispi.endpoints, sizeof(endpoints));
+    best1700_ispi_init(&s->ispi);
+    memcpy(s->ispi.endpoints, endpoints, sizeof(endpoints));
+    fprintf(stderr, "ours-reset: done n=%u bootmode=%08" PRIx32
+            " kept t=%" PRId64 ".%09" PRId64 " s repeats=%u"
+            " (HARNESS ASSUMPTION H86)\n", ours_cr.requests, keep38[0],
+            ns / 1000000000, ns % 1000000000, ours_cr.repeats);
+    ours_cr.pending = false;
+    ours_cr.saw84 = false;
+    ours_cr.repeats = 0;
+}
+
 static void best1700_reset(void *opaque)
 {
     Best1700MachineState *s = opaque;
+    bool warm = ours_cr.pending;
+    uint32_t keep38[BEST1700_CORE_COUNT];
+
     if (s->hci_router && s->bt_initial_reset_seen) {
         best1700_hci_router_close(s->hci_router);
         vm_stop(RUN_STATE_SHUTDOWN);
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_RESET);
         return;
+    }
+    for (unsigned i = 0; i < BEST1700_CORE_COUNT; i++) {
+        keep38[i] = s->core[i].aon_cmu.regs[0x38 >> 2];
+    }
+    if (warm) {   /* H86: keep the AP NOR (restored after rom_reset by ours_cr_nor_restore) */
+        if (!ours_cr_nor_copy) {
+            ours_cr_nor_copy = g_malloc(BEST1700_FLASH_SIZE);
+        }
+        memcpy(ours_cr_nor_copy, memory_region_get_ram_ptr(&s->core[0].flash), BEST1700_FLASH_SIZE);
+        ours_cr_nor_saved = true;
     }
     s->bt_initial_reset_seen = true;
     best1700_rf_matrix_reset(&s->rf_matrix);
@@ -2790,6 +3060,11 @@ static void best1700_reset(void *opaque)
         memset(s->core[i].dma_pending, 0, sizeof(s->core[i].dma_pending));
         best1700_dma_refresh_irq(&s->core[i], 0);
         best1700_dma_refresh_irq(&s->core[i], 1);
+        if (ours_dma2_on && ours_dma2_core == (void *)&s->core[i]) {   /* H88, OURS_DMA2=1 */
+            memset(ours_dma2_regs, 0, sizeof(ours_dma2_regs));
+            ours_dma2_pending = 0;
+            best1700_dma_refresh_irq(&s->core[i], 2);
+        }
         best1700_aon_reset(&s->core[i].aon_cmu);
         best1700_aon_reset(&s->core[i].aon_wdt);
         best1700_aon_reset(&s->core[i].aon_timer0);
@@ -2860,6 +3135,9 @@ static void best1700_reset(void *opaque)
     if (s->cp_real_boot) {
         s->channels[0].registered = false;
         s->channels[0].ready = false;
+    }
+    if (warm) {
+        ours_cr_finish(s, keep38);
     }
 }
 
@@ -4781,6 +5059,55 @@ static void best1700_init(MachineState *machine)
             exit(1);
         }
         i2c_slave_create_simple(s->i2c[1].bus, "ours-pmic77713", 0x70);
+    }
+    ours_cr_arm(s);   /* H86, H87: off unless OURS_CHIP_RESET=1 */
+    {   /* H89 (EMU-ONLY): remap windows of the AP NOR controller, off unless OURS_FLASH_REMAP=1 (see ours_remap_watch) */
+        const char *fr = getenv("OURS_FLASH_REMAP");
+        if (fr && *fr) {
+            if (strcmp(fr, "1") != 0) {
+                error_report("OURS_FLASH_REMAP must be exactly 1 (or unset/empty for off), got '%s'", fr);
+                exit(1);
+            }
+            ours_remap_fs = &s->flash_controller;
+            ours_remap_core = &s->core[0];
+            best1700_flash_reg_watch = ours_remap_watch;
+            fprintf(stderr, "ours-remap: armed: AP NOR controller +0x70/+0x80/+0x90/+0xb0 remap windows (HARNESS ASSUMPTION H89, effect GUESS)\n");
+        }
+    }
+    {   /* H88 (EMU-ONLY): a third AP DMA instance, off unless OURS_DMA2=1; base and IRQ from the profile */
+        const char *d2 = getenv("OURS_DMA2");
+        if (d2 && *d2) {
+            uint64_t base, irq;
+
+            if (strcmp(d2, "1") != 0) {
+                error_report("OURS_DMA2 must be exactly 1 (or unset/empty for off), got '%s'", d2);
+                exit(1);
+            }
+            base = ours_fwprofile_require_u64("OURS_DMA2", "dma2.base");
+            irq = ours_fwprofile_require_u64("OURS_DMA2", "dma2.irq");
+            if (base < BEST1700_SYS_PERIPH_BASE ||
+                base > BEST1700_SYS_PERIPH_BASE + BEST1700_SYS_PERIPH_SIZE - BEST1700_DMA_SIZE ||
+                (base & (BEST1700_DMA_SIZE - 1)) ||
+                base - BEST1700_SYS_PERIPH_BASE == BEST1700_DMA0_OFFSET ||
+                base - BEST1700_SYS_PERIPH_BASE == BEST1700_DMA1_OFFSET) {
+                error_report("OURS_DMA2: profile key 'dma2.base' (0x%" PRIx64 ") must be a 0x%x-aligned address inside"
+                             " 0x%08x..0x%08x that is not the base of DMA0 or DMA1", base, BEST1700_DMA_SIZE,
+                             BEST1700_SYS_PERIPH_BASE, BEST1700_SYS_PERIPH_BASE + BEST1700_SYS_PERIPH_SIZE - 1);
+                exit(1);
+            }
+            if (irq >= 128 || irq == BEST1700_DMA0_IRQ || irq == BEST1700_DMA1_IRQ) {
+                error_report("OURS_DMA2: profile key 'dma2.irq' (%" PRIu64 ") must be an AP interrupt line below 128"
+                             " that DMA0 and DMA1 do not use", irq);
+                exit(1);
+            }
+            ours_dma2_offset = base - BEST1700_SYS_PERIPH_BASE;
+            ours_dma2_on = true;
+            ours_dma2_core = &s->core[0];
+            ours_dma2_irq = qdev_get_gpio_in(DEVICE(&s->core[0].cpu), irq);
+            qemu_irq_lower(ours_dma2_irq);
+            fprintf(stderr, "ours-dma2: armed: AP DMA instance 2 at 0x%08" PRIx64 ", IRQ %" PRIu64
+                    ", NAND port wired (HARNESS ASSUMPTION H88)\n", base, irq);
+        }
     }
     if (s->bth_real_boot) {
         for (unsigned index = 0; index < BEST1700_CORE_COUNT; index++) {

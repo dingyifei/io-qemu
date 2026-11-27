@@ -648,8 +648,6 @@ FILE	hw/arm/best1502p_spi.h	d402cea14119fe94d8ac93c4c7418ecdabd201b1
 FILE	hw/arm/best1502p_timer.c	160e5ecd917978d7ea07257f0414e958bcb815c6
 FILE	hw/arm/best1502p_timer.h	363dca57f2450cfbb8837a9c2487fbb464ccc327
 FILE	hw/arm/best1503_package_config.h	f0ee562373538e9f4de9736d7f02e20026aabd2f
-FILE	hw/arm/best1700_aon.c	07163afe81fe08ed5eabb2ee6269374fe4555975
-FILE	hw/arm/best1700_aon.h	3f051be2d6668c5ea5207f0d8c31c1de6e2da8b5
 FILE	hw/arm/best1700_apb_window.c	2069c959f71eb51445178c7f1c68861c13f31101
 FILE	hw/arm/best1700_apb_window.h	3a94ae86226780725e22e72d53cca1653acdc781
 FILE	hw/arm/best1700_btc_aon.h	c9e61b5fe1dc1be2c280585cb7e710f441a30c42
@@ -676,7 +674,6 @@ FILE	hw/arm/best1700_dsi.h	4e07410d392b462cceee576d7b25237a18160b78
 FILE	hw/arm/best1700_hci_router.c	87e6f6bf8c28df1934514451b52b0e6b08f1cc93
 FILE	hw/arm/best1700_hci_router.h	9c249fa535581166454b7ff582d58c3149f0ec22
 FILE	hw/arm/best1700_hifi4_endpoint.h	8f85938dd8ca0d262166376eb2dcee6f62ebde57
-FILE	hw/arm/best1700_ispi.h	647d1a675a9f399091efeb0ff283f561c952fe78
 FILE	hw/arm/best1700_ispi_bus.c	3980c3def207e8341474480c6005e737cb5b539c
 FILE	hw/arm/best1700_ispi_bus.h	d06fb22cbf3dd580817d6ce737d303f8d74c931f
 FILE	hw/arm/best1700_m55_ipc.c	f3cd7616e15d1391ac5383d9d497513c43c4d3bc

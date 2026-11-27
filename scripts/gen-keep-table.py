@@ -7,8 +7,10 @@ Check (g) scans our own lines for patterns that can point at firmware-derived co
 check reads. The table holds NO hit text and no firmware value: only
   [KEEP]                  path, check kind, expected count, why (a generic class)
   [OWNER-PUBLISHED]       path, symbol, line count, kind: register-level behaviour models, board wiring, the BLE controller
-                          exchange-memory model and GPU/format tables; listed and counted, not changed: the owner decided
-                          on 2026-11-15 that they are published
+                          exchange-memory model, GPU/format tables and the chip models (chip reset, second-image boot, third
+                          DMA instance, NOR remap); listed and counted, not scrubbed: the owner decided on 2026-11-15 that the
+                          models listed then are published, and on 2026-11-26 the same for the chip models (kind "chip model
+                          (2026-11-26)"). A listed block may have been edited since it was listed.
 
 It runs from a checkout of the public repository with no private input: with no input option it carries the rows of the
 table that is already there forward (the KEEP rows as they are, the OWNER-PUBLISHED symbols re-measured in --tree).
@@ -325,10 +327,13 @@ def main():
     for (p, k), (n, w) in sorted(keep.items()):
         out.append('%s\t%s\t%d\t%s' % (p, k, n, w))
     out += ['[OWNER-PUBLISHED]',
-            '# Register-level behaviour models, board wiring, the BLE controller exchange-memory model and GPU/format tables that were written',
-            '# from reading firmware and device logs: listed and counted only. The owner decided on 2026-11-15 that they are published;',
-            '# nothing here was changed or removed. A symbol is a function, an array table, "func/var"',
-            '# (a static table inside a function), "*" (the whole file) or "L<first>-<last>" (a line range).',
+            '# Register-level behaviour models, board wiring, the BLE controller exchange-memory model, GPU/format tables and the chip models',
+            '# (chip reset, second-image boot, third DMA instance, NOR remap) that were written from reading firmware and device logs: listed',
+            '# and counted, not scrubbed. The owner decided on 2026-11-15 that the models listed then are published, and on 2026-11-26 the',
+            '# same for the chip models (kind "chip model (2026-11-26)"). A listed block may have been edited since it was listed (the NAND DMA',
+            '# block was, for the third DMA instance); the line count is measured in the current tree. A symbol is a function, an array table,',
+            '# "func/var" (a static table inside a function), "*" (the whole file) or "L<first>-<last>" (a line range, kept as written: when',
+            '# code above it moves, the range is updated through --open).',
             '# path\tsymbol\tlines\tkind']
     for p, s, n, k in sorted(rows):
         out.append('%s\t%s\t%d\t%s' % (p, s, n, k))

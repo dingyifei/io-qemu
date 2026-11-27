@@ -48,5 +48,7 @@ void best1700_flash_set_backing(Best1700FlashState *s, uint8_t *data,
 void best1700_flash_set_changed(Best1700FlashState *s,
     void (*changed)(void *opaque, uint64_t offset, uint64_t length), void *opaque);
 void best1700_flash_reset(Best1700FlashState *s);
+/* H89 (EMU-ONLY): optional watcher of plain register writes (and of the reset, offset 0xb0 value 0); NULL = none. */
+extern void (*best1700_flash_reg_watch)(Best1700FlashState *s, hwaddr offset, uint32_t value);
 
 #endif

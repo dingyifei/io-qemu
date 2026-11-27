@@ -1032,6 +1032,18 @@ static void s4_fault_or_die(const char *when)
         error_report("s4: refusing to %s a snapshot: the MAX77713 stand-in is on (OURS_PMIC77713 is set); its register file is not part of the snapshot; unset OURS_PMIC77713 for a snapshot run", when);
         exit(1);
     }
+    if (getenv("OURS_CHIP_RESET") && *getenv("OURS_CHIP_RESET")) {   /* H86, H87: the chip-reset trap's pending flag, request count and kept words are not in the snapshot tables */
+        error_report("s4: refusing to %s a snapshot: the chip-reset trap is on (OURS_CHIP_RESET is set); its state is not part of the snapshot; unset OURS_CHIP_RESET for a snapshot run", when);
+        exit(1);
+    }
+    if (getenv("OURS_FLASH_REMAP") && *getenv("OURS_FLASH_REMAP")) {   /* H89: the remap windows are file-scope memory regions, not in the snapshot tables */
+        error_report("s4: refusing to %s a snapshot: the flash remap model is on (OURS_FLASH_REMAP is set); its state is not part of the snapshot; unset OURS_FLASH_REMAP for a snapshot run", when);
+        exit(1);
+    }
+    if (getenv("OURS_DMA2") && *getenv("OURS_DMA2")) {   /* H88: the third DMA instance's registers are file-scope, not in the snapshot tables */
+        error_report("s4: refusing to %s a snapshot: the DMA2 model is on (OURS_DMA2 is set); its state is not part of the snapshot; unset OURS_DMA2 for a snapshot run", when);
+        exit(1);
+    }
     for (const char *const *n = u0_env; *n; n++) {
         const char *v = getenv(*n);
 

@@ -36,6 +36,10 @@ typedef struct Best1700Ispi {
     uint32_t gpadc_events;
 } Best1700Ispi;
 
+/* H87 (OURS_CHIP_RESET=1 only): the key writes 0xcafe / 0x5fee to register 0
+ * are not stored, so register 0 keeps reading the chip identity. */
+extern bool best1700_ispi_reg0_keys_not_stored;
+
 void best1700_ispi_init(Best1700Ispi *ispi);
 void best1700_ispi_connect_endpoint(Best1700Ispi *ispi, unsigned chip_select,
                                     const Best1700IspiEndpoint *endpoint);

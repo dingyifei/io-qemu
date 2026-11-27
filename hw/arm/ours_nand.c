@@ -84,7 +84,7 @@ struct OursNandState {
     MemoryRegion ctrl_mr;
     MemoryRegion cache_mr;
 
-    int trace;                       /* OURS_NAND_TRACE: 0 off, 1 cmds+regs, 2 +aperture */
+    int trace;                       /* OURS_NAND_TRACE: 0 off, 1 cmds+regs, 2 +aperture, 3 +plain config registers */
 
     /* controller */
     uint32_t regs[REG_WORDS];        /* backing words; index 1 is control */
@@ -693,6 +693,9 @@ static uint64_t ours_nand_ctrl_read(void *opaque, hwaddr addr, unsigned size)
         break;
     default:
         v = s->regs[off >> 2];
+        if (s->trace >= 3) {
+            fprintf(stderr, "ours-nand: rd +0x%03x -> 0x%08x (config)\n", (unsigned)off, v);
+        }
         if (!known_config(off) && !s->seen[off >> 2]) {
             s->seen[off >> 2] = 1;
             qemu_log_mask(LOG_UNIMP, "ours-nand: read of unknown register +0x%03x\n",
@@ -751,6 +754,9 @@ static void ours_nand_ctrl_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     default:
         s->regs[off >> 2] = merge32(s->regs[off >> 2], val, addr, size);
+        if (s->trace >= 3) {
+            fprintf(stderr, "ours-nand: wr +0x%03x <- 0x%08x (config)\n", (unsigned)off, s->regs[off >> 2]);
+        }
         if (!known_config(off) && !s->seen[off >> 2]) {
             s->seen[off >> 2] = 1;
             qemu_log_mask(LOG_UNIMP, "ours-nand: write of unknown register +0x%03x\n",

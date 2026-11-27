@@ -242,6 +242,8 @@ static uint16_t bes_rtc_read(unsigned reg)
     }
 }
 
+bool best1700_ispi_reg0_keys_not_stored;
+
 void best1700_ispi_init(Best1700Ispi *ispi)
 {
     memset(ispi, 0, sizeof(*ispi));
@@ -400,9 +402,18 @@ bool best1700_ispi_write(Best1700Ispi *ispi, hwaddr address,
             Best1700IspiEndpoint *ep = &ispi->endpoints[ispi->chip_select];
 
             if (!ep->write || !ep->write(ep->opaque, page, reg, data)) {
-                ispi->regs[ispi->chip_select][page][reg] = data;
-                if (ispi_gpadc_window(ispi, page)) {
-                    ispi_gpadc_write(ispi, reg, data);
+                if (best1700_ispi_reg0_keys_not_stored && reg == 0 &&
+                    (data == 0xcafe || data == 0x5fee)) {
+                    /* H87 (GUESS): a guest can write 0xcafe then 0x5fee to
+                     * register 0 of several chip selects before a reset (a
+                     * key sequence, INFERRED); register 0 is the identity a
+                     * guest reads at boot, so the keys are not stored.
+                     * Nothing else is done with them. */
+                } else {
+                    ispi->regs[ispi->chip_select][page][reg] = data;
+                    if (ispi_gpadc_window(ispi, page)) {
+                        ispi_gpadc_write(ispi, reg, data);
+                    }
                 }
             }
             if (ep->write_observed) {

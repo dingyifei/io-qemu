@@ -65,6 +65,15 @@ void best1700_aon_set_frequency(Best1700Aon *aon, uint32_t frequency);
 void best1700_aon_set_timer_frequency(Best1700Aon *aon, unsigned index,
                                      uint32_t frequency);
 void best1700_aon_reset(Best1700Aon *aon);
+
+/* Chip-reset trap (OURS_CHIP_RESET=1, HARNESS ASSUMPTION H86, default off).
+ * The machine points best1700_aon_watch at the one AON CMU instance whose
+ * writes it watches (the AP's).  NULL (the default) means off: every write
+ * then behaves exactly as before.  The callback runs after the write has been
+ * stored, with the guest's offset, value and access size. */
+extern Best1700Aon *best1700_aon_watch;
+extern void (*best1700_aon_watch_write)(Best1700Aon *aon, hwaddr address,
+                                        uint64_t value, unsigned size);
 void best1700_aon_set_memsc(Best1700Aon *aon, Best1700Memsc *memsc);
 
 #endif

@@ -25,8 +25,9 @@ Checks (each prints PASS / FAIL / INFO / SKIP and counts):
       comments, string-match calls, byte tables, and, with --fw-words, every hex literal of 6 or more digits (also with a
       u/U/l/L suffix, also in comments) whose value is a 32-bit word of the user's images, and every string literal and
       comment text that occurs in the printable strings of the user's images. The KEEP hits are printed as information, and
-      so is the heading OWNER-PUBLISHED: register-level models, board wiring, the BLE controller exchange-memory model and GPU/format
-      tables that are listed in the same table; the owner decided on 2026-11-15 that they are published (they are counted, not changed).
+      so is the heading OWNER-PUBLISHED: register-level models, board wiring, the BLE controller exchange-memory model, GPU/format
+      tables and the chip models that are listed in the same table; the owner decided on 2026-11-15 and, for the chip models, on
+      2026-11-26 that they are published (they are counted, not scrubbed).
   (h) optional: --binary FILE, the built emulator binary: home paths, user name, excluded names, AND that the binary is a
       FINISHED one (scripts/finish-binary.sh: debug map stripped, ad-hoc signed). An unfinished binary fails (h).
   (i) every file is accounted for by a manifest: a file is byte for byte QEMU (a directory hash in scripts/release-blobs.list),
@@ -733,7 +734,7 @@ def main():
     R.line('INFO', '     (g) hex literals of 6 or more digits in our lines (suffixes and comments included): %d%s'
            % (nhex6, '' if fw is not None else ' (not compared with the images: no --fw-words)'))
     R.line('INFO', '     (g) OWNER-PUBLISHED: %d hardware-model symbol(s) in %d file(s), %d lines, listed in scripts/keep-hits.tsv; '
-           'the owner decided on 2026-11-15 that they are published; they are not changed' % (len(opn), len({o[0] for o in opn}), sum(o[2] for o in opn)))
+           'the owner decided on 2026-11-15 and 2026-11-26 that they are published; they are counted, not scrubbed' % (len(opn), len({o[0] for o in opn}), sum(o[2] for o in opn)))
     for kind in sorted({o[3] for o in opn}):
         sel = [o for o in opn if o[3] == kind]
         R.line('INFO', '         %s: %d symbol(s), %d lines in %s' % (kind, len(sel), sum(o[2] for o in sel), ', '.join(sorted({o[0] for o in sel}))))

@@ -27,6 +27,10 @@
 #define BEST1700_TIMER_PERIODIC  (1u << 6)
 #define BEST1700_TIMER_ENABLE    (1u << 7)
 
+Best1700Aon *best1700_aon_watch;
+void (*best1700_aon_watch_write)(Best1700Aon *aon, hwaddr address,
+                                 uint64_t value, unsigned size);
+
 static void best1700_timer_update_irq(Best1700AonTimer *timer)
 {
     qemu_set_irq(timer->irq, timer->pending &&
@@ -327,6 +331,10 @@ static void best1700_aon_write(void *opaque, hwaddr address,
                       " value=0x%08" PRIx64 " pc=0x%08" PRIx32 "\n",
                       aon->name, address, value,
                       aon->pc ? *aon->pc : 0);
+    }
+    if (unlikely(aon == best1700_aon_watch)) {
+        /* H86 (off unless OURS_CHIP_RESET=1): the machine's reset trap. */
+        best1700_aon_watch_write(aon, address, value, size);
     }
 }
 

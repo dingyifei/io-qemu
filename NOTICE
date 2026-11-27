@@ -72,24 +72,24 @@ These files are listed in NOTICE-bes-qemu-files.txt (paths, and counts of change
 lines). "The project's file" below means the file as the project's own tool
 tools/integrate_qemu.py writes it into QEMU 8.2.10:
 
-  A.  169 files that are distributed byte for byte as the project has them, with
+  A.  166 files that are distributed byte for byte as the project has them, with
       their original headers;
   A2. 2 files (hw/arm/bes_runtime_decode.inc and hw/arm/best1503_package_config.h)
       that are not files of the project's repository: the project's tools write
       them from project data when they integrate the project into QEMU. This tree
       holds exactly what the tools write, and we regenerated both to check it;
-  B.  34 files of the project that also carry our edits. In 20 of them lines of the
-      project were changed or removed (81 lines in all; the count for each file
+  B.  37 files of the project that also carry our edits. In 21 of them lines of the
+      project were changed or removed (111 lines in all; the count for each file
       is in NOTICE-bes-qemu-files.txt and the numbers of the changed or removed
-      project lines are in scripts/release-ours.list); in the other 14 files we
+      project lines are in scripts/release-ours.list); in the other 16 files we
       only added lines. So the project's lines are NOT all unchanged in the files
-      of this section. The 20 files, with the number of the project's lines changed
-      or removed in each (the other 14 only have lines added; their counts of lines
+      of this section. The 21 files, with the number of the project's lines changed
+      or removed in each (the other 16 only have lines added; their counts of lines
       of ours are in NOTICE-bes-qemu-files.txt):
 
       hw/arm/aw86225.c                       1
       hw/arm/bes1806p.c                      1
-      hw/arm/best1700.c                     16
+      hw/arm/best1700.c                     43
       hw/arm/best1700_btc_aon.c              1
       hw/arm/best1700_btc_baseband.c         1
       hw/arm/best1700_btc_cmu.c              1
@@ -102,12 +102,13 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       hw/arm/best1700_dma.c                  2
       hw/arm/best1700_i2c.c                  8
       hw/arm/best1700_i2c.h                  1
+      hw/arm/best1700_ispi.c                 3
       hw/arm/best1700_uart.c                11
       hw/arm/cst9217.c                       1
       hw/arm/gpio_button.c                   1
       hw/arm/guest_power.c                   1
       hw/arm/miband_gpu.c                   28
-                                           total  81
+                                           total 111
 
   C.  26 QEMU files that the project's backport patches changed (they keep their
       QEMU licences; listed so that the origin is complete).
@@ -143,7 +144,7 @@ What this means for this repository:
 
   - The files of kinds A and A2 are distributed as the project's tools write them,
     under their upstream headers. The files of kind B are the project's files with
-    our edits (and, in 20 of them, with some of the project's lines changed or
+    our edits (and, in 21 of them, with some of the project's lines changed or
     removed, as stated above). No licence is granted by this repository for any of
     these files. The GPL-2.0-or-later grant in section 2 covers only our own files
     and our own edits, and not the project's lines, whether we changed them or not.
@@ -175,11 +176,14 @@ package or from a configuration file the user fills in.
 
 The tree does contain hardware models that were written by reading firmware and
 device logs: register-level behaviour of peripherals, the wiring of the board, a
-model of the exchange memory of the Bluetooth LE controller, and the pixel formats
-of the GPU. They are listed in scripts/keep-hits.tsv (the heading OWNER-PUBLISHED
-lists them by symbol). They hold the knowledge that was learned, not bytes of a
-firmware. The owner of this tree decided on 2026-11-15 that they are published:
-chip register behaviour is a hardware fact, and these tables are our own work.
+model of the exchange memory of the Bluetooth LE controller, the pixel formats
+of the GPU, and the chip models (chip reset, second-image boot, third DMA
+instance, NOR remap). They are listed in scripts/keep-hits.tsv (the heading
+OWNER-PUBLISHED lists them by symbol or line range; some listed blocks were
+edited after they were listed). They hold the knowledge that was learned, not
+bytes of a firmware. The owner of this tree decided on 2026-11-15 that they are
+published, and on 2026-11-26 the same for the chip models: chip register
+behaviour is a hardware fact, and these tables are our own work.
 
 Names of chips, products and companies in the source are used only to say what
 the emulator models. They belong to their owners. This project is not affiliated
