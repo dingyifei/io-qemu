@@ -384,6 +384,19 @@ static void test_parse_cases(void)
     bad(HDR "step a when frame 1 do crown hold\n", "usage: crown hold");
     bad(HDR "step a when frame 1 do crown hold 0\n", "usage: crown hold");
     bad(HDR "step a when frame 1 do crown hold 20001\n", "usage: crown hold");
+    bad(HDR "step a when frame 1 do chip-reset 5\n", "usage: chip-reset");
+    bad(HDR "step a when frame 1 do chip-reset bits\n", "usage: chip-reset");
+    bad(HDR "step a when frame 1 do chip-reset bits 0x100000000\n", "usage: chip-reset");
+    bad(HDR "step a when frame 1 do chip-reset bits -1\n", "usage: chip-reset");
+    bad(HDR "step a when frame 1 do chip-reset zero 1\n", "usage: chip-reset");
+    bad(HDR "step a when frame 1 do chip-reset bit 1\n", "usage: chip-reset");
+    good(HDR "step a when frame 1 do chip-reset\n");
+    CHECK(S.n == 1 && S.st[0].nact == 1 && S.st[0].act[0].kind == SA_CHIP_RESET && S.st[0].act[0].arg == 0);
+    good(HDR "step a when frame 1 do chip-reset bits 0xfedc0000 ; wait 5 ; chip-reset zero\n");
+    CHECK(S.n == 1 && S.st[0].nact == 3 && S.st[0].act[0].kind == SA_CHIP_RESET && (uint32_t)S.st[0].act[0].arg == 0xfedc0000u &&
+          S.st[0].act[2].kind == SA_CHIP_RESET_ZERO);
+    good(HDR "step a when frame 1 do chip-reset bits 4294967295\n");
+    CHECK(S.n == 1 && (uint32_t)S.st[0].act[0].arg == 0xffffffffu);
     bad(HDR "step a when frame 1 do wait\n", "usage: wait");
     bad(HDR "step a when frame 1 do wait 0\n", "usage: wait");
     bad(HDR "step a when frame 1 do wait 600001\n", "usage: wait");

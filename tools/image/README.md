@@ -138,6 +138,8 @@ JSON; numbers are integers or strings such as `"0x1000"`; unknown keys are refus
 | `bth.gpio_status_base`, `bth.gpio_gate0` | the BTH image keeps these addresses in a table inside its code; the builder does not decode code images |
 | `btc.regstub`, `btc.selfclear` | which register blocks the controller firmware touches, and which command bit it expects to clear, is learned by running it |
 | `dma2.base`, `dma2.irq` | which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images |
+| `boot_remap.start`, `boot_remap.end`, `boot_remap.target`, `boot_remap.if_offset`, `boot_remap.if_value` | whether a boot ROM or loader turns a remap on before the guest runs, which, and under which condition, is not in the package |
+| `chip_reset.inject_clear` | which bits of the boot-mode word a guest's own code clears when it sets a mode is a property of the guest; the package does not say |
 
 `docs/fwprofile.md` explains each key and what the emulator does without it.
 

@@ -29,7 +29,12 @@ size_t ours_fwprofile_u64_list(const char *key, uint64_t *out, size_t max);
 int ours_fwprofile_u64_pairs(const char *key, uint64_t out[][2], size_t max_pairs);
 
 /* Like ours_fwprofile_u64, but a missing key is a fatal error naming the feature and the key
- * (the caller has already decided the feature is switched on). */
+ * (the caller has already decided the feature is switched on).  So is a key that holds no single integer. */
 uint64_t ours_fwprofile_require_u64(const char *feature, const char *key);
+
+/* An optional key of a feature that is switched on: false when the key is absent (or no profile is set); a key that is present
+ * but holds no single integer (a string such as the template's FILL-IN, a text that is not a number, an empty array) is a fatal
+ * error naming the feature and the key, never read as absent. */
+bool ours_fwprofile_opt_u64(const char *feature, const char *key, uint64_t *out);
 
 #endif

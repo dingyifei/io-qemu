@@ -48,7 +48,7 @@ static void fwp_load(void)
     g_free(buf);
     fwp_state = 1;
     {
-        char names[160];
+        char names[FWP_MAX_KEYS * FWP_KEYLEN + 1];   /* every name fits: at most FWP_MAX_KEYS keys of < FWP_KEYLEN characters and a comma */
         int count = fwp_count_placeholders(&fwp_set, names, sizeof(names));
 
         if (count) {
@@ -116,6 +116,22 @@ int ours_fwprofile_u64_pairs(const char *key, uint64_t out[][2], size_t max_pair
     return n;
 }
 
+/* A key that is in the profile but holds no single integer (a string such as the template's marker, or an empty array), read by
+ * a feature that is switched on: a fatal error that names the feature and the key. */
+static G_NORETURN void fwp_not_an_integer(const char *feature, const FwpEntry *e, bool optional)
+{
+    if (fwp_is_placeholder(e)) {
+        error_report("%s needs the firmware profile key '%s', which still reads %s in %s (fill it in%s; see docs/fwprofile.md)",
+                     feature, e->key, FWP_PLACEHOLDER, fwp_path, optional ? ", or remove the key" : "");
+    } else if (e->is_str) {
+        error_report("%s: the firmware profile key '%s' in %s reads \"%s\", which is not a number (see docs/fwprofile.md)",
+                     feature, e->key, fwp_path, e->s);
+    } else {
+        error_report("%s: the firmware profile key '%s' in %s holds no integer (see docs/fwprofile.md)", feature, e->key, fwp_path);
+    }
+    exit(1);
+}
+
 uint64_t ours_fwprofile_require_u64(const char *feature, const char *key)
 {
     uint64_t v;
@@ -123,14 +139,26 @@ uint64_t ours_fwprofile_require_u64(const char *feature, const char *key)
     if (!ours_fwprofile_u64(key, &v)) {
         const FwpEntry *e = fwp_state > 0 ? fwp_find(&fwp_set, key) : NULL;
 
-        if (fwp_is_placeholder(e)) {
-            error_report("%s needs the firmware profile key '%s', which still reads %s in %s (fill it in; see docs/fwprofile.md)",
-                         feature, key, FWP_PLACEHOLDER, fwp_path);
-            exit(1);
+        if (e) {
+            fwp_not_an_integer(feature, e, false);
         }
         error_report("%s needs the firmware profile key '%s' (set OURS_FW_PROFILE to a profile file; see docs/fwprofile.md)%s%s",
                      feature, key, fwp_path ? "; the profile in use is " : "", fwp_path ? fwp_path : "");
         exit(1);
     }
     return v;
+}
+
+bool ours_fwprofile_opt_u64(const char *feature, const char *key, uint64_t *out)
+{
+    const FwpEntry *e;
+
+    if (ours_fwprofile_u64(key, out)) {
+        return true;
+    }
+    e = fwp_state > 0 ? fwp_find(&fwp_set, key) : NULL;
+    if (e) {
+        fwp_not_an_integer(feature, e, true);
+    }
+    return false;
 }

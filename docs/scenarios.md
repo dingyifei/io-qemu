@@ -73,6 +73,9 @@ Clause for every trigger: `delay <ms>` starts the actions that long after the tr
 | `crown press`, `crown long` | down now, up after the tap or long-press time (`OURS_INPUT_TAP_MS`, `OURS_INPUT_LONG_MS`) |
 | `crown hold <ms>` | down now, up after ms (1 to 20000) |
 | `wait <ms>` | the next action starts ms after the previous one started (1 to 600000) |
+| `chip-reset` | a warm reset of the chip that changes nothing first, the same as an entry `<ms>:0` of `OURS_CHIP_RESET_INJECT` (H90 below); needs `OURS_CHIP_RESET=1`, otherwise skipped and logged; dropped and logged when a reset is already pending |
+| `chip-reset bits <v>` | the same, with v (decimal or `0x` hex, at most 32 bits) ORed into the application core's boot-mode word first and then the bits of `chip_reset.inject_clear` cleared (v = 0 changes nothing) |
+| `chip-reset zero` | the same, with the boot-mode word of every core set to 0 after the reset |
 
 ### Example
 
@@ -150,7 +153,24 @@ keeps; a `time` trigger keeps counting from the start of the run.
   4 KiB aligned and inside the flash, reads and fetches of [start, end] through the cached and the non-cached flash view
   return the bytes at target + (offset - start); programming and erase through the command path are not remapped; a change
   takes effect at the register write and a reset of the controller clears it. A remap that a boot ROM would set up before
-  the guest runs is not modelled.
+  the guest runs is not part of H89; the preset H91 below sets one up from your profile values.
+- **H90 (reset injection, `OURS_CHIP_RESET_INJECT`, needs `OURS_CHIP_RESET=1`).** Not something a guest does: at each listed
+  virtual time (or when a scenario step runs the action `chip-reset`) the emulator takes the H86 reset as if the guest had
+  asked for it. The guest's own steps before a reset (whatever it writes or saves first) do not happen. A `bits` entry ORs
+  its bits into the boot-mode word of the application core and then clears the bits of the profile key
+  `chip_reset.inject_clear` (none without it); with bits 0, as with plain `chip-reset`, nothing is changed first (neither the OR
+  nor the clear); a `z` entry, or `chip-reset zero`, sets the boot-mode word of every core to 0
+  after the reset. RAM, NOR, NAND and the clock are kept as for every H86 reset: this is not a power loss. A flash command
+  still in progress at that moment ends the way the flash controller's reset ends it. A reset that comes due while another
+  is pending is dropped and logged. Example of a step: `step again after first when elapsed 4000 do chip-reset bits 0x10`.
+- **H91 (boot remap preset, `OURS_BOOT_REMAP=1`, needs `OURS_FLASH_REMAP=1`).** A stand-in for a boot ROM or loader that turns a
+  remap window on before the guest runs; nothing of it is read from one. After every system reset (the first boot, each H86
+  reset and a QMP `system_reset` alike), once every reset handler has run (QEMU's loader and the H86 NOR restore included),
+  window 0 of the H89 model is programmed with `boot_remap.start`, `boot_remap.end` and `boot_remap.target` and enabled (bits 0
+  and 1 at +0xb0), exactly as a guest write would do it, so the guest can read, change or switch it off. With
+  `boot_remap.if_offset` and `boot_remap.if_value` it is done only when the little-endian 32-bit NOR word at that flash offset
+  holds that value at that moment. The CPU reset handlers have already run, so what they read from the flash at reset is read
+  without the window. Which window, where and under which condition are your values (`docs/fwprofile.md`).
 
 `OURS_NAND_TRACE=3` is a diagnostic, not an assumption: it adds the controller's plain configuration registers to the NAND
 trace.

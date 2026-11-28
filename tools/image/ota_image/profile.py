@@ -33,6 +33,18 @@ USER_KEYS = [
      "which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images"),
     ("dma2.irq", "one integer; only with OURS_DMA2=1: the AP interrupt line of that instance",
      "same reason as dma2.base"),
+    ("boot_remap.start", "flash offset; only with OURS_BOOT_REMAP=1: first byte of the preset remap window",
+     "whether a boot ROM or loader turns a remap on before the guest runs, and which, is not in the package"),
+    ("boot_remap.end", "flash offset; same use: last byte of that window (inclusive)",
+     "same reason as boot_remap.start"),
+    ("boot_remap.target", "flash offset; same use: where that window reads from",
+     "same reason as boot_remap.start"),
+    ("boot_remap.if_offset", "flash offset, optional with boot_remap.if_value: the preset's condition word",
+     "the condition such a loader checks, if any, is not in the package"),
+    ("boot_remap.if_value", "32-bit word, optional with boot_remap.if_offset: the value that word must hold",
+     "same reason as boot_remap.if_offset"),
+    ("chip_reset.inject_clear", "32-bit mask; with OURS_CHIP_RESET_INJECT: bits cleared after an entry ORs its bits in",
+     "which bits of the boot-mode word a guest's own code clears when it sets a mode is a property of the guest; the package does not say"),
 ]
 
 

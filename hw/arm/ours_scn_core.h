@@ -22,6 +22,8 @@
  *             counts +<n> | counts -<n>   exactly n knob counts (n = 1 allowed), one gesture
  *             rotate <degrees>     physical rotation: counts = round(degrees * counts-per-degree), one gesture
  *             wait <ms>            the next action starts this long after the previous one started
+ *             chip-reset [bits <v> | zero]   a warm chip reset (needs OURS_CHIP_RESET=1; H90 in docs/scenarios.md): bits <v> ORs v into
+ *                                  the application core's boot-mode word first, zero clears that word on every core after the reset
  * A step is armed when the scenario starts (no `after`) or when the step it names has finished (all its actions handed out and its last wait
  * over); it fires once, at the first event that matches its trigger while it is armed. Every number is plain decimal (addresses and values may
  * be 0x hex); a malformed file is refused whole with "line <n>: <reason>". Limits: SC_MAXSTEPS steps, SC_MAXACTS actions per step.
@@ -47,9 +49,12 @@
 #define SC_NPIN 96
 #define SC_MAXLEN 65536
 #define SC_MAXCORE 15
+#define SC_KW_CHIP_RESET "chip-reset"   /* action keyword (H90) */
 
-typedef enum { SA_KNOB_CLICK = 1, SA_KNOB_COUNTS, SA_KNOB_STEP, SA_CROWN_DOWN, SA_CROWN_UP, SA_CROWN_PRESS, SA_CROWN_LONG, SA_CROWN_HOLD, SA_WAIT } ScActKind;
-/* arg: SA_KNOB_CLICK = +-1; SA_KNOB_COUNTS = signed count, 1..IC_KNOB_COUNTS_MAX; SA_KNOB_STEP = new step; SA_CROWN_HOLD and SA_WAIT = ms; else 0 */
+typedef enum { SA_KNOB_CLICK = 1, SA_KNOB_COUNTS, SA_KNOB_STEP, SA_CROWN_DOWN, SA_CROWN_UP, SA_CROWN_PRESS, SA_CROWN_LONG, SA_CROWN_HOLD, SA_WAIT,
+               SA_CHIP_RESET, SA_CHIP_RESET_ZERO } ScActKind;   /* SA_CHIP_RESET: arg = the 32 bits to OR in (as int) */
+/* arg: SA_KNOB_CLICK = +-1; SA_KNOB_COUNTS = signed count, 1..IC_KNOB_COUNTS_MAX; SA_KNOB_STEP = new step; SA_CROWN_HOLD and SA_WAIT = ms;
+ * SA_CHIP_RESET = the bits (a 32-bit value stored as int); else 0 */
 typedef struct { ScActKind kind; int arg; } ScAct;
 
 typedef enum { ST_FRAME = 1, ST_FRAMES, ST_TIME, ST_ELAPSED, ST_GPIO, ST_BUS } ScTrigKind;
@@ -256,6 +261,19 @@ static inline int sc_parse_action(const Scn *sc, char **w, int n, ScAct *a, int 
         if (cnt == 0) { return sc_err(err, en, ln, "rotate rounds to zero counts", NULL); }
         if (cnt > IC_KNOB_COUNTS_MAX || cnt < -IC_KNOB_COUNTS_MAX) { return sc_err(err, en, ln, "rotate is more than 16376 counts", NULL); }
         a->kind = SA_KNOB_COUNTS; a->arg = (int)cnt;
+        return 0;
+    }
+    if (!strcmp(w[0], SC_KW_CHIP_RESET)) {
+        uint64_t bits = 0;
+
+        if (n == 2 && !strcmp(w[1], "zero")) {
+            a->kind = SA_CHIP_RESET_ZERO; a->arg = 0;
+            return 0;
+        }
+        if (n != 1 && (n != 3 || strcmp(w[1], "bits") || sc_u64(w[2], &bits) < 0 || bits > 0xffffffffu)) {
+            return sc_err(err, en, ln, "usage: chip-reset, chip-reset bits <32-bit value> or chip-reset zero", NULL);
+        }
+        a->kind = SA_CHIP_RESET; a->arg = (int)(uint32_t)bits;
         return 0;
     }
     if (!strcmp(w[0], "crown") && n >= 2 && !strcmp(w[1], "hold")) {

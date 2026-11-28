@@ -2813,7 +2813,8 @@ static void best1700_fa_adv_reset(Best1700MachineState *s);
  * (the cached flash window and its non-cached alias 0x20000000 above it) at flash offsets [start, end]
  * return the bytes at target + (offset - start); programming and erase through the command path are not
  * remapped; a change takes effect at the register write; a reset of the controller clears it (its
- * registers reset).  A remap that a boot ROM would set before the guest runs is not modelled.
+ * registers reset).  A remap that a boot ROM would set before the guest runs is the optional preset H91
+ * (OURS_BOOT_REMAP=1, values from the profile, see ours_boot_remap_apply); without it none is set.
  */
 static Best1700FlashState *ours_remap_fs;   /* the AP NOR controller; other controllers are ignored */
 static Best1700Core *ours_remap_core;
@@ -2836,10 +2837,11 @@ static void ours_remap_watch(Best1700FlashState *fs, hwaddr offset, uint32_t val
         uint32_t start = fs->regs[(0x70 + 4 * idx) / 4];
         uint32_t end = fs->regs[(0x80 + 4 * idx) / 4];
         uint32_t target = fs->regs[(0x90 + 4 * idx) / 4];
+        /* end < BEST1700_FLASH_SIZE bounds end - start; the target test is written so that it cannot wrap at 32 bits */
         bool want = (en & 1) && (en & (2u << idx)) && end >= start &&
                     end < BEST1700_FLASH_SIZE && !(start & 0xfff) &&
                     !((end + 1) & 0xfff) && !(target & 0xfff) &&
-                    target + (end - start) < BEST1700_FLASH_SIZE;
+                    target < BEST1700_FLASH_SIZE && end - start < BEST1700_FLASH_SIZE - target;
         int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
         if (want && ours_remap_live[idx] && ours_remap_cur[idx][0] == start &&
@@ -2894,9 +2896,9 @@ static struct {
     bool on;
     bool pending;
     bool saw84;
+    bool zero38;        /* H90: the pending reset sets the boot-mode word of every core to 0 */
     unsigned requests;
     unsigned repeats;
-    int64_t request_ns;
 } ours_cr;
 
 /*
@@ -2933,6 +2935,25 @@ static void ours_cr_nor_restore(void *opaque)
             " ROM reset) (HARNESS ASSUMPTION H86)\n", diff);
 }
 
+/* Request one trapped reset (the H86 trigger, an H90 entry or the scenario action). */
+static void ours_cr_request(Best1700Aon *aon)
+{
+    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!ours_cr_nor_handler && ours_cr_machine) {   /* runs after rom_reset (registered later) */
+        qemu_register_reset(ours_cr_nor_restore, ours_cr_machine);
+        ours_cr_nor_handler = true;
+    }
+    ours_cr.pending = true;
+    ours_cr.requests++;
+    fprintf(stderr, "ours-reset: request n=%u bootmode=%08" PRIx32
+            " t=%" PRId64 ".%09" PRId64 " s 0x84-seen=%d"
+            " (HARNESS ASSUMPTION H86)\n", ours_cr.requests,
+            aon->regs[0x38 >> 2], ns / 1000000000, ns % 1000000000,
+            ours_cr.saw84);
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+}
+
 static void ours_cr_aon_write(Best1700Aon *aon, hwaddr address,
                               uint64_t value, unsigned size)
 {
@@ -2941,7 +2962,6 @@ static void ours_cr_aon_write(Best1700Aon *aon, hwaddr address,
                     << shift;
     uint32_t v = ((uint32_t)value << shift) & mask;
     hwaddr word = address & ~(hwaddr)3;
-    int64_t ns;
 
     if (word == 0x84 && (v & 1)) {
         ours_cr.saw84 = true;
@@ -2954,27 +2974,138 @@ static void ours_cr_aon_write(Best1700Aon *aon, hwaddr address,
         ours_cr.repeats++;
         return;
     }
-    ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    if (!ours_cr_nor_handler && ours_cr_machine) {   /* runs after rom_reset (registered later) */
-        qemu_register_reset(ours_cr_nor_restore, ours_cr_machine);
-        ours_cr_nor_handler = true;
+    ours_cr_request(aon);
+}
+
+/*
+ * HARNESS ASSUMPTION H90 (EMU-ONLY, OURS_CHIP_RESET_INJECT, needs OURS_CHIP_RESET=1): warm resets at times the
+ * user chooses, without the guest asking.  The variable is a comma list of at most OURS_CR_INJECT_MAX entries
+ * in ascending order of virtual time:
+ *   <ms>:<hex bits>  at virtual time ms, OR the bits into the boot-mode word (AON CMU 0x38) of the application
+ *                    core, then clear the bits of the profile key chip_reset.inject_clear (default: none), and
+ *                    request the same reset as the H86 trigger (bits 0: a reset with nothing changed first, no OR
+ *                    and no clear);
+ *   <ms>:z           at virtual time ms, request that reset and set the boot-mode word of every core to 0
+ *                    after it.  RAM, NOR, NAND and the clock are kept as for every trapped reset: it is a reset
+ *                    with the boot-mode word cleared, nothing more.
+ * An entry that comes due while a reset is pending is logged and dropped (its bits stay ORed in).  The
+ * scenario action "chip-reset" (hw/arm/ours_input_sock.c) takes the same path.  Not a model of anything the
+ * guest does: the guest's own register writes before a reset do not happen.
+ */
+#define OURS_CR_INJECT_MAX 16
+#define OURS_CR_INJECT_MAX_MS 86400000ull   /* one day of virtual time, as for scenario times */
+static QEMUTimer *ours_cr_inject_timer;
+static struct {
+    uint64_t ms;
+    uint32_t bits;
+    bool zero;
+} ours_cr_inject[OURS_CR_INJECT_MAX];
+static unsigned ours_cr_inject_n, ours_cr_inject_next;
+static uint32_t ours_cr_inject_clear;   /* profile key chip_reset.inject_clear */
+static Best1700Aon *ours_cr_aon;        /* the application core's AON CMU */
+
+OursCrAction ours_chip_reset_action(uint32_t bits, bool zero, const char *who)
+{
+    Best1700Aon *aon = ours_cr_aon;
+    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!ours_cr.on || !aon) {
+        return OURS_CR_ACTION_OFF;
     }
-    ours_cr.pending = true;
-    ours_cr.requests++;
-    ours_cr.request_ns = ns;
-    fprintf(stderr, "ours-reset: request n=%u bootmode=%08" PRIx32
-            " t=%" PRId64 ".%09" PRId64 " s 0x84-seen=%d"
-            " (HARNESS ASSUMPTION H86)\n", ours_cr.requests,
-            aon->regs[0x38 >> 2], ns / 1000000000, ns % 1000000000,
-            ours_cr.saw84);
-    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    if (zero) {
+        fprintf(stderr, "ours-reset: %s t=%" PRId64 ".%09" PRId64 " s: reset with the boot-mode word"
+                " cleared after it (HARNESS ASSUMPTION H90)\n", who, ns / 1000000000, ns % 1000000000);
+    } else if (bits) {
+        uint32_t was = aon->regs[0x38 >> 2];
+
+        aon->regs[0x38 >> 2] = (was | bits) & ~ours_cr_inject_clear;
+        fprintf(stderr, "ours-reset: %s t=%" PRId64 ".%09" PRId64 " s: 0x38 |= %08" PRIx32 ", &= ~%08" PRIx32
+                ": %08" PRIx32 " -> %08" PRIx32 " (HARNESS ASSUMPTION H90)\n", who, ns / 1000000000,
+                ns % 1000000000, bits, ours_cr_inject_clear, was, aon->regs[0x38 >> 2]);
+    } else {   /* bits 0: nothing changed first (neither the OR nor the inject_clear bits) */
+        fprintf(stderr, "ours-reset: %s t=%" PRId64 ".%09" PRId64 " s: reset with the boot-mode word left at %08"
+                PRIx32 " (HARNESS ASSUMPTION H90)\n", who, ns / 1000000000, ns % 1000000000, aon->regs[0x38 >> 2]);
+    }
+    if (ours_cr.pending) {
+        fprintf(stderr, "ours-reset: %s dropped: a reset is already pending (HARNESS ASSUMPTION H90)\n", who);
+        return OURS_CR_ACTION_DROPPED;
+    }
+    ours_cr.zero38 = zero;
+    ours_cr_request(aon);
+    return OURS_CR_ACTION_REQUESTED;
+}
+
+static void ours_cr_inject_fire(void *opaque)
+{
+    unsigned k = ours_cr_inject_next++;
+    char who[32];
+
+    g_snprintf(who, sizeof(who), "injected entry %u", k + 1);
+    ours_chip_reset_action(ours_cr_inject[k].bits, ours_cr_inject[k].zero, who);
+    if (ours_cr_inject_next < ours_cr_inject_n) {
+        timer_mod(ours_cr_inject_timer, (int64_t)ours_cr_inject[ours_cr_inject_next].ms * 1000000);
+    }
+}
+
+/* Parse OURS_CHIP_RESET_INJECT (see H90 above); false on a malformed list. */
+static bool ours_cr_inject_parse(const char *inj)
+{
+    const char *p = inj;
+
+    for (;;) {
+        unsigned long long ms;
+        unsigned long long bits = 0;
+        bool zero = false;
+        char *end = NULL;
+
+        if (!g_ascii_isdigit(*p)) {
+            return false;
+        }
+        errno = 0;
+        ms = strtoull(p, &end, 10);
+        if (errno || *end != ':' || ms > OURS_CR_INJECT_MAX_MS) {
+            return false;
+        }
+        p = end + 1;
+        if (*p == 'z' && (p[1] == ',' || !p[1])) {
+            zero = true;
+            end = (char *)p + 1;
+        } else {
+            if (!g_ascii_isxdigit(*p)) {
+                return false;
+            }
+            errno = 0;
+            bits = strtoull(p, &end, 16);
+            if (errno || bits > UINT32_MAX || (*end && *end != ',')) {
+                return false;
+            }
+        }
+        if (ours_cr_inject_n == OURS_CR_INJECT_MAX ||
+            (ours_cr_inject_n && ms < ours_cr_inject[ours_cr_inject_n - 1].ms)) {
+            return false;
+        }
+        ours_cr_inject[ours_cr_inject_n].ms = ms;
+        ours_cr_inject[ours_cr_inject_n].bits = bits;
+        ours_cr_inject[ours_cr_inject_n].zero = zero;
+        ours_cr_inject_n++;
+        if (!*end) {
+            return true;
+        }
+        p = end + 1;
+    }
 }
 
 static void ours_cr_arm(Best1700MachineState *s)
 {
     const char *cr = getenv("OURS_CHIP_RESET");
+    const char *inj = getenv("OURS_CHIP_RESET_INJECT");
+    uint64_t clear;
 
     if (!cr || !*cr) {
+        if (inj && *inj) {
+            error_report("OURS_CHIP_RESET_INJECT needs OURS_CHIP_RESET=1 (the injected resets take its path)");
+            exit(1);
+        }
         return;
     }
     if (strcmp(cr, "1") != 0) {
@@ -2987,6 +3118,39 @@ static void ours_cr_arm(Best1700MachineState *s)
     best1700_ispi_reg0_keys_not_stored = true;
     best1700_aon_watch_write = ours_cr_aon_write;
     best1700_aon_watch = &s->core[0].aon_cmu;
+    ours_cr_aon = &s->core[0].aon_cmu;
+    if (ours_fwprofile_opt_u64("OURS_CHIP_RESET", "chip_reset.inject_clear", &clear)) {   /* H90: optional, default 0 */
+        if (clear > UINT32_MAX) {
+            error_report("OURS_CHIP_RESET: profile key 'chip_reset.inject_clear' (0x%" PRIx64 ") must fit in 32 bits",
+                         clear);
+            exit(1);
+        }
+        ours_cr_inject_clear = clear;
+    }
+    if (inj && *inj) {
+        if (!ours_cr_inject_parse(inj)) {
+            error_report("OURS_CHIP_RESET_INJECT must be a comma list (ascending ms, at most %d entries) of"
+                         " <ms>:<hex bits> or <ms>:z, ms at most %llu, bits at most 32 bits; got '%s'",
+                         OURS_CR_INJECT_MAX, OURS_CR_INJECT_MAX_MS, inj);
+            exit(1);
+        }
+        for (unsigned k = 0; k < ours_cr_inject_n; k++) {
+            if (ours_cr_inject[k].zero) {
+                fprintf(stderr, "ours-reset: inject armed: entry %u at %" PRIu64 " ms: reset with the boot-mode"
+                        " word cleared after it; RAM, NOR and NAND kept (HARNESS ASSUMPTION H90)\n",
+                        k + 1, ours_cr_inject[k].ms);
+            } else if (!ours_cr_inject[k].bits) {
+                fprintf(stderr, "ours-reset: inject armed: entry %u at %" PRIu64 " ms: reset with nothing changed"
+                        " first (HARNESS ASSUMPTION H90)\n", k + 1, ours_cr_inject[k].ms);
+            } else {
+                fprintf(stderr, "ours-reset: inject armed: entry %u at %" PRIu64 " ms: 0x38 |= %08" PRIx32
+                        ", &= ~%08" PRIx32 " (HARNESS ASSUMPTION H90)\n", k + 1, ours_cr_inject[k].ms,
+                        ours_cr_inject[k].bits, ours_cr_inject_clear);
+            }
+        }
+        ours_cr_inject_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ours_cr_inject_fire, NULL);
+        timer_mod(ours_cr_inject_timer, (int64_t)ours_cr_inject[0].ms * 1000000);
+    }
     fprintf(stderr, "ours-reset: armed: AP AON CMU 0xc8 bit 14 requests a system"
             " reset; AON 0x38, RAM, NOR, NAND and the clock are kept;"
             " SYSCTRL 0x8c bit 7 follows bit 5; PMU register 0 keys"
@@ -3002,19 +3166,134 @@ static void ours_cr_finish(Best1700MachineState *s, const uint32_t *keep38)
     int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     for (unsigned i = 0; i < BEST1700_CORE_COUNT; i++) {
-        s->core[i].aon_cmu.regs[0x38 >> 2] = keep38[i];
+        s->core[i].aon_cmu.regs[0x38 >> 2] = ours_cr.zero38 ? 0 : keep38[i];
         best1700_write_vectors(&s->core[i]);
+    }
+    if (ours_cr.zero38) {   /* H90 "z" entry */
+        fprintf(stderr, "ours-reset: boot-mode word set to 0 on every core (was %08" PRIx32 " on the AP);"
+                " RAM, NOR and NAND kept (HARNESS ASSUMPTION H90)\n", keep38[0]);
     }
     memcpy(endpoints, s->ispi.endpoints, sizeof(endpoints));
     best1700_ispi_init(&s->ispi);
     memcpy(s->ispi.endpoints, endpoints, sizeof(endpoints));
     fprintf(stderr, "ours-reset: done n=%u bootmode=%08" PRIx32
-            " kept t=%" PRId64 ".%09" PRId64 " s repeats=%u"
+            " %s t=%" PRId64 ".%09" PRId64 " s repeats=%u"
             " (HARNESS ASSUMPTION H86)\n", ours_cr.requests, keep38[0],
-            ns / 1000000000, ns % 1000000000, ours_cr.repeats);
+            ours_cr.zero38 ? "cleared" : "kept", ns / 1000000000, ns % 1000000000, ours_cr.repeats);
     ours_cr.pending = false;
     ours_cr.saw84 = false;
+    ours_cr.zero38 = false;
     ours_cr.repeats = 0;
+}
+
+/*
+ * HARNESS ASSUMPTION H91 (EMU-ONLY, off unless OURS_BOOT_REMAP=1, needs OURS_FLASH_REMAP=1): a remap preset that
+ * stands in for a boot ROM or loader which turns a remap window on before the guest runs.  After every system reset
+ * (the first boot, each H86 trapped reset and any other reset), once every reset handler has run (QEMU's loader and
+ * the H86 NOR restore included), window 0 of the AP NOR controller is programmed with the profile keys
+ * boot_remap.start, boot_remap.end (inclusive) and boot_remap.target and enabled (+0xb0 bits 0 and 1), as a guest
+ * register write would do it.  With the keys boot_remap.if_offset and boot_remap.if_value it is done only when the
+ * little-endian 32-bit NOR word at that flash offset holds that value.  Nothing here is read from a boot ROM: the
+ * window, its place and the condition are the user's values.  It is applied after the CPU reset handlers have run,
+ * so whatever they read from the flash at reset is read without the window.
+ */
+static bool ours_boot_remap_on;
+static bool ours_boot_remap_cond;
+static uint32_t ours_boot_remap_start, ours_boot_remap_end, ours_boot_remap_target;
+static uint32_t ours_boot_remap_if_offset, ours_boot_remap_if_value;
+
+static void ours_boot_remap_apply(Best1700MachineState *s)
+{
+    Best1700FlashState *fs = ours_remap_fs;
+
+    if (!ours_boot_remap_on || !fs) {
+        return;
+    }
+    if (ours_boot_remap_cond) {
+        uint32_t w = ldl_le_p((uint8_t *)memory_region_get_ram_ptr(&s->core[0].flash) + ours_boot_remap_if_offset);
+
+        if (w != ours_boot_remap_if_value) {
+            fprintf(stderr, "ours-boot-remap: NOR word at 0x%06" PRIx32 " = 0x%08" PRIx32 ": no remap (HARNESS"
+                    " ASSUMPTION H91)\n", ours_boot_remap_if_offset, w);
+            return;
+        }
+    }
+    fs->regs[0x70 / 4] = ours_boot_remap_start;
+    fs->regs[0x80 / 4] = ours_boot_remap_end;
+    fs->regs[0x90 / 4] = ours_boot_remap_target;
+    fs->regs[0xb0 / 4] |= 3;
+    ours_remap_watch(fs, 0xb0, fs->regs[0xb0 / 4]);
+    if (ours_boot_remap_cond) {
+        fprintf(stderr, "ours-boot-remap: NOR word at 0x%06" PRIx32 " = 0x%08" PRIx32 ": window 0 on before the"
+                " guest runs (HARNESS ASSUMPTION H91)\n", ours_boot_remap_if_offset, ours_boot_remap_if_value);
+    } else {
+        fprintf(stderr, "ours-boot-remap: window 0 on before the guest runs (HARNESS ASSUMPTION H91)\n");
+    }
+}
+
+/* Arm H91 from OURS_BOOT_REMAP and the profile (called after the OURS_FLASH_REMAP block). */
+static void ours_boot_remap_arm(void)
+{
+    const char *br = getenv("OURS_BOOT_REMAP");
+    uint64_t start, end, target, off = 0, val = 0;
+    bool has_off, has_val;
+
+    if (!br || !*br) {
+        return;
+    }
+    if (strcmp(br, "1") != 0) {
+        error_report("OURS_BOOT_REMAP must be exactly 1 (or unset/empty for off), got '%s'", br);
+        exit(1);
+    }
+    if (!ours_remap_fs) {
+        error_report("OURS_BOOT_REMAP=1 needs OURS_FLASH_REMAP=1 (the preset programs a window of that remap model)");
+        exit(1);
+    }
+    start = ours_fwprofile_require_u64("OURS_BOOT_REMAP", "boot_remap.start");
+    end = ours_fwprofile_require_u64("OURS_BOOT_REMAP", "boot_remap.end");
+    target = ours_fwprofile_require_u64("OURS_BOOT_REMAP", "boot_remap.target");
+    if (start > end || end >= BEST1700_FLASH_SIZE || (start & 0xfff) || ((end + 1) & 0xfff) ||
+        (target & 0xfff) || target >= BEST1700_FLASH_SIZE || end - start >= BEST1700_FLASH_SIZE - target) {
+        error_report("OURS_BOOT_REMAP: profile keys 'boot_remap.start' (0x%" PRIx64 "), 'boot_remap.end' (0x%" PRIx64
+                     ") and 'boot_remap.target' (0x%" PRIx64 ") must give a window the NOR controller maps: start,"
+                     " end + 1 and target 4 KiB aligned, start <= end, both ranges inside the 0x%x-byte flash",
+                     start, end, target, BEST1700_FLASH_SIZE);
+        exit(1);
+    }
+    has_off = ours_fwprofile_opt_u64("OURS_BOOT_REMAP", "boot_remap.if_offset", &off);
+    has_val = ours_fwprofile_opt_u64("OURS_BOOT_REMAP", "boot_remap.if_value", &val);
+    if (has_off != has_val) {
+        error_report("OURS_BOOT_REMAP: the profile needs both 'boot_remap.if_offset' and 'boot_remap.if_value', or neither");
+        exit(1);
+    }
+    if (has_off && ((off & 3) || off > BEST1700_FLASH_SIZE - 4 || val > UINT32_MAX)) {
+        error_report("OURS_BOOT_REMAP: 'boot_remap.if_offset' (0x%" PRIx64 ") must be a 4-aligned flash offset below"
+                     " 0x%x and 'boot_remap.if_value' (0x%" PRIx64 ") must fit in 32 bits", off,
+                     BEST1700_FLASH_SIZE - 3, val);
+        exit(1);
+    }
+    ours_boot_remap_on = true;
+    ours_boot_remap_start = start;
+    ours_boot_remap_end = end;
+    ours_boot_remap_target = target;
+    ours_boot_remap_cond = has_off;
+    ours_boot_remap_if_offset = off;
+    ours_boot_remap_if_value = val;
+    if (has_off) {
+        fprintf(stderr, "ours-boot-remap: armed: after every reset, if the NOR word at 0x%06" PRIx64 " is 0x%08" PRIx64
+                ", window 0 = flash 0x%06" PRIx64 "..0x%06" PRIx64 " reads 0x%06" PRIx64 ".. (HARNESS ASSUMPTION H91)\n",
+                off, val, start, end, target);
+    } else {
+        fprintf(stderr, "ours-boot-remap: armed: after every reset, window 0 = flash 0x%06" PRIx64 "..0x%06" PRIx64
+                " reads 0x%06" PRIx64 ".. (HARNESS ASSUMPTION H91)\n", start, end, target);
+    }
+}
+
+/* The machine's reset: every registered handler, then the H91 preset (nothing more when it is off). */
+static void best1700_machine_reset(MachineState *machine, ShutdownCause reason)
+{
+    qemu_devices_reset(reason);
+    ours_boot_remap_apply(MIBAND_BEST1700(machine));
 }
 
 static void best1700_reset(void *opaque)
@@ -4588,7 +4867,14 @@ typedef struct PcSample {
     int core;
     int64_t end_ms, period_ms;
     QEMUTimer *timer;
+    bool cur_on;              /* OURS_PC_SAMPLE_CUR set */
+    uint32_t cur_addr;        /* address of a 32-bit pointer word in guest memory */
+    unsigned field_size;      /* 0: no field; else 1, 2 or 4 bytes read at pointer + field_off */
+    uint32_t field_off;
 } PcSample;
+
+/* The OURS_PC_SAMPLE_CUR fields (cur_on .. field_off) as parsed at every start by best1700_pc_sample_cur_parse; the rest is 0. */
+static PcSample best1700_pc_cur;
 
 /* HARNESS diagnostic (env OURS_PC_SAMPLE="<core or -1 for all>:<start ms>:<end ms>:<period ms>"): every period of virtual time print one core's (or every core's) pc, lr, sp,
  * halted flag. Read-only, off by default; the pc is as of the last translation block boundary (approximate). */
@@ -4605,21 +4891,76 @@ static void best1700_pc_sample_fire(void *opaque)
         }
         fprintf(stderr, "pcsamp: t=%lldms core=%d cpu_index=%d pc=%08x lr=%08x sp=%08x halted=%d", (long long)now, i, CPU(c)->cpu_index,
                 c->env.regs[15], c->env.regs[14], c->env.regs[13], CPU(c)->halted);
-        {   /* OURS_PC_SAMPLE_CUR=<hex addr of the running-task pointer>: also print that pointer, the exception number and basepri.
-             * Read-only, off by default. */
-            const char *ce = getenv("OURS_PC_SAMPLE_CUR");
-            if (ce) {
-                uint32_t cur = 0;
-                address_space_read(&k->s->core[i].address_space, strtoul(ce, NULL, 16), MEMTXATTRS_UNSPECIFIED, &cur, 4);
-                cur = le32_to_cpu(cur);
-                fprintf(stderr, " cur=%08x exc=%u basepri=%u", cur, c->env.v7m.exception, c->env.v7m.basepri[0]);
+        if (k->cur_on) {   /* OURS_PC_SAMPLE_CUR (see best1700_pc_sample_install): read-only */
+            AddressSpace *as = &k->s->core[i].address_space;
+            uint32_t cur = 0;
+            bool ok = address_space_read(as, k->cur_addr, MEMTXATTRS_UNSPECIFIED, &cur, 4) == MEMTX_OK;
+
+            cur = le32_to_cpu(cur);
+            fprintf(stderr, " cur=%08x", cur);
+            if (k->field_size) {
+                uint8_t f[4] = { 0 };
+                uint64_t fa = (uint64_t)cur + k->field_off;
+
+                /* RAM or ROM only (best1700_hci_trace_read): a pointer into a device is never read, no read side effects */
+                if (ok && cur && fa + k->field_size - 1 <= UINT32_MAX &&
+                    best1700_hci_trace_read(as, fa, f, k->field_size)) {
+                    fprintf(stderr, " field=0x%0*x", (int)k->field_size * 2,
+                            k->field_size == 1 ? f[0] : k->field_size == 2 ? lduw_le_p(f) : ldl_le_p(f));
+                } else {
+                    fprintf(stderr, " field=none");
+                }
             }
+            fprintf(stderr, " exc=%u basepri=%u", c->env.v7m.exception, c->env.v7m.basepri[0]);
         }
         fprintf(stderr, "\n");
     }
     if (now + k->period_ms <= k->end_ms) {
         timer_mod(k->timer, now + k->period_ms);
     }
+}
+
+/*
+ * OURS_PC_SAMPLE_CUR=<hex address>[:<hex field offset>[:<field size 1, 2 or 4>]] (all values the user's): each sample
+ * also prints the 32-bit word at that address as cur= (for example a pointer the guest keeps to its running task),
+ * with a field offset the field-size bytes at cur + offset as field= (little-endian, size 4 when not given; none when
+ * the word is 0, when cur + offset is not RAM or ROM, or when a read fails), then the exception number and basepri.
+ * Parsed at every start, so a malformed value is a start error also when the sampler is not installed.
+ */
+static void best1700_pc_sample_cur_parse(void)
+{
+    const char *ce = getenv("OURS_PC_SAMPLE_CUR");
+    unsigned long long addr, off = 0, size = 0;
+    char *end;
+    bool bad;
+
+    if (!ce || !*ce) {
+        return;
+    }
+    bad = !g_ascii_isxdigit(*ce);
+    errno = 0;
+    addr = strtoull(ce, &end, 16);
+    bad |= errno != 0 || addr > UINT32_MAX;
+    if (!bad && *end == ':') {
+        bad |= !g_ascii_isxdigit(end[1]);
+        off = strtoull(end + 1, &end, 16);
+        bad |= errno != 0 || off > UINT32_MAX;
+        size = 4;
+        if (!bad && *end == ':') {
+            bad |= !g_ascii_isdigit(end[1]);
+            size = strtoull(end + 1, &end, 10);
+            bad |= size != 1 && size != 2 && size != 4;
+        }
+    }
+    if (bad || *end) {
+        error_report("OURS_PC_SAMPLE_CUR must be <hex address>[:<hex field offset>[:<field size 1, 2 or 4>]]"
+                     " with 32-bit address and offset, got '%s'", ce);
+        exit(1);
+    }
+    best1700_pc_cur.cur_on = true;
+    best1700_pc_cur.cur_addr = addr;
+    best1700_pc_cur.field_off = off;
+    best1700_pc_cur.field_size = size;
 }
 
 static void best1700_pc_sample_install(Best1700MachineState *s)
@@ -4632,7 +4973,8 @@ static void best1700_pc_sample_install(Best1700MachineState *s)
     if (!e || sscanf(e, "%d:%lld:%lld:%lld", &core, &st, &en, &per) != 4 || core >= BEST1700_CORE_COUNT || per <= 0) {
         return;
     }
-    k = g_new0(PcSample, 1);
+    k = g_new(PcSample, 1);
+    *k = best1700_pc_cur;   /* the OURS_PC_SAMPLE_CUR fields, see best1700_pc_sample_cur_parse */
     k->s = s;
     k->core = core;
     k->end_ms = en;
@@ -4652,6 +4994,7 @@ static void best1700_init(MachineState *machine)
         0x50006000, 0x50007000, 0x50008000, 0x5000a000, 0x5000d000,
     };
     ours_air_check_env();   /* one place for OURS_AIR checks at machine init, whatever the controller configuration */
+    best1700_pc_sample_cur_parse();   /* OURS_PC_SAMPLE_CUR is checked at every start, the sampler or not */
     if (s->btc_real_boot && !s->bth_real_boot) {
         error_setg(&error_fatal,
                    "btc-real-boot requires bth-real-boot for shared SRAM ownership");
@@ -5074,6 +5417,7 @@ static void best1700_init(MachineState *machine)
             fprintf(stderr, "ours-remap: armed: AP NOR controller +0x70/+0x80/+0x90/+0xb0 remap windows (HARNESS ASSUMPTION H89, effect GUESS)\n");
         }
     }
+    ours_boot_remap_arm();   /* H91: off unless OURS_BOOT_REMAP=1 */
     {   /* H88 (EMU-ONLY): a third AP DMA instance, off unless OURS_DMA2=1; base and IRQ from the profile */
         const char *d2 = getenv("OURS_DMA2");
         if (d2 && *d2) {
@@ -5371,6 +5715,7 @@ static void best1700_machine_class_init(ObjectClass *oc, void *data)
     iic->check = best1700_idau_check;
     mc->desc = "Configurable BEST1700 multi-core execution scaffold";
     mc->init = best1700_init;
+    mc->reset = best1700_machine_reset;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-m55");
     mc->default_ram_size = BEST1700_RAM_SIZE;
     mc->min_cpus = BEST1700_CORE_COUNT;

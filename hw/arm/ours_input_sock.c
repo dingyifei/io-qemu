@@ -346,6 +346,25 @@ static bool scn_emit(void *ctx, const ScStep *st, int idx, const ScAct *a, int64
     int total, sign, ns;
 
     switch (a->kind) {
+    case SA_CHIP_RESET:
+    case SA_CHIP_RESET_ZERO: {
+        char who[48];
+
+        snprintf(who, sizeof(who), "scn %s chip-reset", st->id);
+        switch (ours_chip_reset_action((uint32_t)a->arg, a->kind == SA_CHIP_RESET_ZERO, who)) {
+        case OURS_CR_ACTION_OFF:
+            scn_skip(st, a, "chip-reset trap off, OURS_CHIP_RESET is not set");
+            break;
+        case OURS_CR_ACTION_DROPPED:
+            scn_comment("scn %s: chip-reset dropped at virtual %" PRId64 " ns: a reset is already pending", st->id,
+                        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            break;
+        case OURS_CR_ACTION_REQUESTED:
+            scn_comment("scn %s: chip-reset requested at virtual %" PRId64 " ns", st->id, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            break;
+        }
+        return true;
+    }
     case SA_KNOB_STEP:
         log_step_comment(is.knob_step, a->arg);
         is.knob_step = a->arg;

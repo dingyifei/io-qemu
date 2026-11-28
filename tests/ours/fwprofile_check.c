@@ -8,7 +8,7 @@ int main(int argc, char **argv)
 {
     static FwpSet set;
     static char buf[64 * 1024 + 1];
-    char err[160], names[160];
+    char err[160], names[64 * 48 + 1];   /* room for every name: at most 64 keys of at most 47 characters and a comma */
     FILE *f;
     size_t n;
 

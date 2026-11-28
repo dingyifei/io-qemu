@@ -89,6 +89,9 @@ self-describing, and a later emulator version may read them.
 | `btc.selfclear` | pairs: word address, bit, ... (up to 8 pairs: a key holds at most 16 integers) | a stub made from `btc.regstub` or `OURS_REGSTUB_BTC` exists: that bit reads back clear right after the guest writes its word (a command bit that "completes instantly").  `OURS_SELFCLEAR="addr:bit,..."`, when set, replaces this key | no bit self-clears | same |
 | `dma2.base` | one address | `OURS_DMA2=1`: the base of the third DMA instance of the application core (H88 in `docs/scenarios.md`).  It must lie in the system peripheral window of that core (`BEST1700_SYS_PERIPH_BASE` and `_SIZE` in `hw/arm/best1700.c`), be aligned to the instance size (`BEST1700_DMA_SIZE`) and not be the base of DMA0 or DMA1 | fatal error naming the key | which DMA instance a guest uses, and where, is in the guest's own driver tables; the builder does not decode code images |
 | `dma2.irq` | one integer | same: the interrupt line of that instance on the application core, below 128 and not the line of DMA0 or DMA1 | fatal error naming the key | same |
+| `boot_remap.start`, `boot_remap.end`, `boot_remap.target` | one flash offset each | `OURS_BOOT_REMAP=1` (H91 in `docs/scenarios.md`): window 0 of the NOR remap model is set to start..end (inclusive) reading target.. after every reset. start, end + 1 and target must be 4 KiB aligned, start at most end, and both ranges inside the 16 MiB flash | fatal error naming the key | whether a boot ROM or loader turns a remap on before the guest runs, and which, is not in the package |
+| `boot_remap.if_offset`, `boot_remap.if_value` | a 4-aligned flash offset and a 32-bit word | same: the preset is applied only when the NOR word at that offset holds that value. Give both or neither; with `OURS_BOOT_REMAP=1` a key that is present but not a number (`FILL-IN` included) is a fatal error naming the key | the preset is applied after every reset | the condition such a loader checks, if any, is not in the package |
+| `chip_reset.inject_clear` | one 32-bit mask | `OURS_CHIP_RESET=1` and an injected reset with bits (an `OURS_CHIP_RESET_INJECT` entry `<ms>:<hex bits>` or the scenario action `chip-reset bits <v>`, bits not 0; H90 in `docs/scenarios.md`): after the entry's bits are ORed into the boot-mode word of the application core, these bits are cleared. An entry or action with bits 0, plain `chip-reset` and `z` entries do not use it. With `OURS_CHIP_RESET=1` a value wider than 32 bits, or one that is not a number (`FILL-IN` included), is a fatal error naming the key | no bit is cleared | which bits of that word a guest's own code clears when it sets a mode is a property of the guest; the package does not say |
 
 An address in a value is written as a string, `"0x40001000"` (a made-up value), or as a decimal integer.
 
@@ -102,6 +105,8 @@ Where a profile key exists, the variable replaces it when set.
 | `OURS_REGSTUB_BTC` | `base:size,...` | same as `btc.regstub` |
 | `OURS_SELFCLEAR` | `addr:bit,...` | same as `btc.selfclear` |
 | `OURS_REGSTUB_EXTRA` | `base:size,...` | more read-back register files in the application core's space, for one run |
+| `OURS_PC_SAMPLE_CUR` | `<hex address>[:<hex offset>[:<size>]]` | diagnostics: a pointer word and a field behind it, printed by the PC sampler (README, Diagnostics) |
+| `OURS_CHIP_RESET_INJECT` | `<ms>:<hex bits>,...` or `<ms>:z` | times and boot-mode bits of injected resets (README, H90) |
 | `OURS_AP_SAVE`, `MIBAND_HCI_MAILBOX_TRACE` | addresses | diagnostics: write guest memory to a file, trace one mailbox table |
 
 ## Retired variable

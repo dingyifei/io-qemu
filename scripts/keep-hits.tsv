@@ -69,7 +69,7 @@ tests/ours/scn_test.c	fw-window address	1	synthetic test value
 tests/ours/scn_test.c	literals found in the firmware	3	generic words (HTTP headers, our own JSON keys, error wording)
 tests/ours/scn_test.c	string-match calls	3	our own scenario-file keywords
 tests/ours/test_best1700_chip_reset_qtest.py	fw-window address	4	the machine's own published default entry addresses (hw/arm/best1700.c defaults) used by the synthetic test images
-tests/ours/test_best1700_chip_reset_qtest.py	hex literals found in the firmware words	23	published board addresses and machine defaults (the flash window and its alias, peripheral bases and default code offsets of hw/arm/best1700.c), generic masks and synthetic test values
+tests/ours/test_best1700_chip_reset_qtest.py	hex literals found in the firmware words	18	published board addresses and machine defaults (the flash window and its alias, peripheral bases and default code offsets of hw/arm/best1700.c), generic masks and synthetic test values
 tests/ours/test_best1700_chip_reset_qtest.py	literals found in the firmware	1	QEMU's own QMP command names (generic words, also found in the firmware strings by chance)
 tools/image/README.md	literals found in the firmware	1	generic words (HTTP headers, our own JSON keys, error wording)
 tools/image/ota_image/build.py	literals found in the firmware	18	generic words (HTTP headers, our own JSON keys, error wording)
@@ -104,18 +104,35 @@ hw/arm/best1700.c	L1282-1287	6	chip model (2026-11-26)
 hw/arm/best1700.c	L1338-1448	111	NAND controller model
 hw/arm/best1700.c	L179-182	4	NAND controller model
 hw/arm/best1700.c	L183-201	19	chip model (2026-11-26)
-hw/arm/best1700.c	L2806-3018	213	chip model (2026-11-26)
-hw/arm/best1700.c	L3023-3024	2	chip model (2026-11-26)
-hw/arm/best1700.c	L3032-3041	10	chip model (2026-11-26)
-hw/arm/best1700.c	L3063-3067	5	chip model (2026-11-26)
-hw/arm/best1700.c	L3139-3141	3	chip model (2026-11-26)
-hw/arm/best1700.c	L3703-3910	208	BLE controller exchange-memory model
-hw/arm/best1700.c	L4207-4221	15	board wiring
-hw/arm/best1700.c	L4651-4653	3	board wiring
-hw/arm/best1700.c	L4753-4755	3	NAND controller model
-hw/arm/best1700.c	L4856-4868	13	board wiring
-hw/arm/best1700.c	L4983-5062	80	board wiring
-hw/arm/best1700.c	L5063-5111	49	chip model (2026-11-26)
+hw/arm/best1700.c	L2806-2815	10	chip model (2026-11-26)
+hw/arm/best1700.c	L2818-2839	22	chip model (2026-11-26)
+hw/arm/best1700.c	L2841-2843	3	chip model (2026-11-26)
+hw/arm/best1700.c	L2845-2898	54	chip model (2026-11-26)
+hw/arm/best1700.c	L2900-2901	2	chip model (2026-11-26)
+hw/arm/best1700.c	L2902-2936	35	chip model (2026-11-26)
+hw/arm/best1700.c	L2957-2964	8	chip model (2026-11-26)
+hw/arm/best1700.c	L2966-2976	11	chip model (2026-11-26)
+hw/arm/best1700.c	L3098-3100	3	chip model (2026-11-26)
+hw/arm/best1700.c	L3104-3104	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3109-3120	12	chip model (2026-11-26)
+hw/arm/best1700.c	L3154-3168	15	chip model (2026-11-26)
+hw/arm/best1700.c	L3170-3170	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3176-3179	4	chip model (2026-11-26)
+hw/arm/best1700.c	L3181-3181	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3183-3184	2	chip model (2026-11-26)
+hw/arm/best1700.c	L3186-3186	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3302-3303	2	chip model (2026-11-26)
+hw/arm/best1700.c	L3311-3320	10	chip model (2026-11-26)
+hw/arm/best1700.c	L3342-3346	5	chip model (2026-11-26)
+hw/arm/best1700.c	L3418-3420	3	chip model (2026-11-26)
+hw/arm/best1700.c	L3982-4189	208	BLE controller exchange-memory model
+hw/arm/best1700.c	L4486-4500	15	board wiring
+hw/arm/best1700.c	L4993-4995	3	board wiring
+hw/arm/best1700.c	L5096-5098	3	NAND controller model
+hw/arm/best1700.c	L5199-5211	13	board wiring
+hw/arm/best1700.c	L5326-5405	80	board wiring
+hw/arm/best1700.c	L5406-5419	14	chip model (2026-11-26)
+hw/arm/best1700.c	L5421-5455	35	chip model (2026-11-26)
 hw/arm/best1700.c	ours_bth_gpdma_periph_ready	14	board wiring
 hw/arm/best1700_aon.c	L30-32	3	chip model (2026-11-26)
 hw/arm/best1700_aon.c	L335-338	4	chip model (2026-11-26)

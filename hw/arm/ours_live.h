@@ -28,4 +28,10 @@ void ours_scn_gpio_out(const void *ctl, unsigned bank, uint32_t levels);/* the 3
 /* Set by the input socket module only when a scenario has a bus trigger; called by accel/tcg/cputlb.c for every device load or store piece (BQL held):
  * core = CPU index, addr = physical address, size 1/2/4/8, val = the value as a little-endian guest sees it. NULL = no cost beyond the test. */
 extern void (*ours_scn_bus_hook)(int core, uint64_t addr, unsigned size, bool write, uint64_t val);
+/* Chip-reset injection (hw/arm/best1700.c, H90): OR bits into the application core's boot-mode word (zero = false; bits 0 changes nothing)
+ * or mark the reset to clear it on every core (zero = true), then request a trapped reset; who names the source in the log.  Returns
+ * OURS_CR_ACTION_OFF (nothing done) unless OURS_CHIP_RESET=1, OURS_CR_ACTION_DROPPED when a reset was already pending (the bits are
+ * ORed in all the same, no new request), else OURS_CR_ACTION_REQUESTED. */
+typedef enum { OURS_CR_ACTION_OFF, OURS_CR_ACTION_REQUESTED, OURS_CR_ACTION_DROPPED } OursCrAction;
+OursCrAction ours_chip_reset_action(uint32_t bits, bool zero, const char *who);
 #endif

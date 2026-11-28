@@ -187,6 +187,9 @@ keys it cannot know are **yours to supply**, from the template:
 | `btc.regstub` | base and size pairs: read-back register files in the controller core's address space (the variable `OURS_REGSTUB_BTC` replaces it) |
 | `btc.selfclear` | address and bit pairs: command bits that read back clear after the guest writes them (the variable `OURS_SELFCLEAR` replaces it) |
 | `dma2.base`, `dma2.irq` | address and interrupt line of a third DMA instance, needed only when you switch on `OURS_DMA2` (below) |
+| `chip_reset.inject_clear` | a 32-bit mask of boot-mode bits that an injected reset clears after it ORs its own bits in (`OURS_CHIP_RESET_INJECT`, below); without it nothing is cleared |
+| `boot_remap.start`, `boot_remap.end`, `boot_remap.target` | the NOR remap window that `OURS_BOOT_REMAP` (below) turns on after every reset; needed only with that switch |
+| `boot_remap.if_offset`, `boot_remap.if_value` | optional condition of that preset: a NOR offset and the 32-bit word it must hold |
 
 You learn the values by running your firmware and reading its logs; none of them is in this repository. The profile bytes
 are part of the boot-snapshot key.
@@ -270,6 +273,30 @@ its own readme. They run on your machine and only read what the emulator writes.
   guest memory to a file at a virtual time (the guest's own log ring can be read from memory this way); the addresses are
   yours, and a file name must be a plain name. A malformed entry (a name with `/` or of 96 characters or more, a field that is not a number, a length outside 1 to 0x400000) stops the start with an error.
 
+### Diagnostics
+
+Read-only, off unless set; every address, offset and size is yours.
+
+- **PC sampler.** `OURS_PC_SAMPLE=<core or -1 for all>:<start ms>:<end ms>:<period ms>` prints one `pcsamp:` line per core and
+  period of virtual time with pc, lr, sp and the halted flag (the pc as of the last translation block, so approximate). It is
+  installed when the second core boots its own image (`bth-real-boot=on`). `OURS_PC_SAMPLE_CUR=<hex address>[:<hex
+  offset>[:<size>]]` adds the 32-bit word at that address as `cur=` (for example a pointer your guest keeps to its running
+  task), with an offset also the 1, 2 or 4 bytes (4 when no size is given) at that pointer plus the offset as `field=` (`none`
+  when the word is 0, when pointer plus offset is not RAM or ROM, so that no device register is ever read, or when the read
+  fails), then the exception number and basepri. A malformed value stops the start with an error, also when the sampler is
+  not installed.
+- **GPU fade capture.** For checking how the GPU model blends a faded draw (paint mode 0xa101 with a pen alpha below 0xff).
+  Each of the two variables is on when set to any non-empty value. `OURS_GPU_FADE_DIR=<folder>` writes each submission whose
+  only draw is such a draw to `<folder>/cap-NNN/` (at most 24): `target-before.bin` and `target-after.bin` (the draw's own
+  target as the GPU states give it at the draw: address, row stride and height), `source.bin`, `states-le.bin` (all 4096 GPU
+  states at the draw) and `meta.txt`. A target of more than 4 MiB (row stride times height), of 0 bytes or not all in RAM is
+  not captured; a source of 1 MiB or more, or not readable, is left out (no `source.bin`, `source_bytes=0` in `meta.txt`). No
+  address is built in. `OURS_GPU_FADE_LOG=1` (any non-empty value) writes one `ours-fadelog` line (time, source format, pen)
+  for each of the first 600 draws in that mode to the QEMU log (`-d unimp`). With `MIBAND_GPU_VERIFY=1`, which draws every
+  draw twice, each draw is still noted once. The bytes after are the model's output, not the chip's.
+
+`tests/ours/test_best1700_diag_qtest.py` checks these with synthetic values (run it like the chip-reset qtest below).
+
 ### Boot snapshots
 
 `OURS_S4=1` and the other `OURS_S4_*` variables (documented at the top of `hw/arm/s4_snapshot.c`) save and load a snapshot of
@@ -281,12 +308,13 @@ load here. Make your snapshots with the binary you keep.
 
 ### Chip reset, second boot image, extra DMA instance, NOR remap
 
-These switches model what a guest does around a reset of the chip and when one boot image hands over to another. The first
-three are off unless set to exactly `1`, and any other value stops the start with an error; `OURS_NAND_TRACE` takes a level,
-read as a number (unset or 0 is off). With any of the first three set a boot snapshot (`OURS_S4`) is refused, because their
-state is not in the snapshot tables. They are harness
-assumptions, numbered H86 to H89 and described in `docs/scenarios.md`: what this emulator does, inferred from how a guest uses the
-hardware and not read from the silicon. With all of them unset the machine behaves as before.
+These switches model what a guest does around a reset of the chip and when one boot image hands over to another. The
+switches that take `1` are off when unset or empty and on when set to exactly `1`; any other value stops the start with an
+error. `OURS_NAND_TRACE` takes a level, read as a number (unset or 0 is off). With `OURS_CHIP_RESET`, `OURS_DMA2` or
+`OURS_FLASH_REMAP` set (the other two switches need one of them) a boot snapshot (`OURS_S4`) is refused, because their state
+is not in the snapshot tables. They are harness assumptions, numbered H86 to H91 and described in `docs/scenarios.md`: what
+this emulator does, inferred from how a guest uses the hardware or chosen by you, and not read from the silicon. With all of
+them unset the machine behaves as before.
 
 - **`OURS_CHIP_RESET=1`** (H86, H87). When the guest on the application core sets the chip-reset bit of its always-on clock
   unit, the emulator performs one system reset that keeps the boot-mode word of the always-on unit, RAM, NOR (also inside a
@@ -296,16 +324,34 @@ hardware and not read from the silicon. With all of them unset the machine behav
   reset are not stored, so that register keeps reading the chip identity. Run without `-no-reboot`, or the first reset ends the
   run (the start banner warns). Each request prints one `ours-reset:` line, and each completed reset two (`done`, and
   `AP NOR kept` with the number of NOR bytes it put back).
+- **`OURS_CHIP_RESET_INJECT=<ms>:<hex bits>[,...]`** (H90, needs `OURS_CHIP_RESET=1`). Resets of that kind at virtual times
+  you choose, without the guest asking: a comma list of at most 16 entries in ascending order of time (ms at most 86400000).
+  `<ms>:<hex bits>` ORs the bits into the boot-mode word of the application core's always-on unit, then clears the bits of
+  the profile key `chip_reset.inject_clear` if your profile has it, and takes the reset; `<ms>:0` is a reset that changes
+  nothing first (no bit is ORed in or cleared). With `OURS_CHIP_RESET=1`, a `chip_reset.inject_clear` that is not a 32-bit
+  number (the template's `FILL-IN` included) stops the start with an error that names it. `<ms>:z` takes the reset and sets
+  the boot-mode word of every core to 0 after it. RAM, NOR and NAND are kept in both forms, so `z` is a reset with the
+  boot-mode word cleared and nothing more, not a power loss. An entry that comes due while a reset is still pending is dropped
+  (its bits stay ORed in). Each entry prints one `ours-reset: injected entry` line when it comes due; a dropped entry prints a
+  second one that ends in `dropped: a reset is already pending`. The scenario action `chip-reset` (`docs/scenarios.md`) does
+  the same from a scenario step.
 - **`OURS_DMA2=1`** (H88). A third DMA instance on the application core, with the register layout of the first two and the
   NAND controller's DMA port wired as on the first. Its base address and interrupt line are the profile keys `dma2.base` and
   `dma2.irq`; without them the start stops with an error that names the key.
 - **`OURS_FLASH_REMAP=1`** (H89). The four remap windows of the application core's NOR controller: an enabled window makes
   reads and instruction fetches of one flash range, through the cached and the non-cached flash view, return the bytes of
   another range. Programming and erase are not redirected. Each change prints one `ours-remap:` line.
+- **`OURS_BOOT_REMAP=1`** (H91, needs `OURS_FLASH_REMAP=1`). A remap preset, for a guest that expects a boot ROM or loader to
+  have turned a remap window on before it runs. After every reset (the first boot included) window 0 is programmed from the
+  profile keys `boot_remap.start`, `boot_remap.end` and `boot_remap.target` and enabled, as a guest register write would do
+  it; with `boot_remap.if_offset` and `boot_remap.if_value` only when the 32-bit NOR word at that offset holds that value.
+  A missing start, end or target key, and any of these keys that is present but malformed (not a number, the template's
+  `FILL-IN` included), stops the start with an error that names it. Each reset prints one `ours-boot-remap:` line.
 - **`OURS_NAND_TRACE=3`.** The NAND controller trace (level 1: commands and registers, level 2: also the data aperture) also
   logs every access to the controller's plain configuration registers.
 
-`tests/ours/test_best1700_chip_reset_qtest.py` checks the chip reset with synthetic images only (no firmware): run it with
+`tests/ours/test_best1700_chip_reset_qtest.py` checks the chip reset, the reset injection and the remap windows with synthetic
+images and made-up profile values only (no firmware): run it with
 `MIBAND_BEST1700_QEMU=<path to qemu-system-arm> python3 tests/ours/test_best1700_chip_reset_qtest.py -v` from the top of the
 tree.
 

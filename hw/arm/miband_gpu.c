@@ -408,6 +408,8 @@ static float gpu_float(uint32_t bits)
     return result;
 }
 
+static void ours_fade_note(MiBandGpu *gpu); /* ours: fade capture (OURS_GPU_FADE_DIR / _LOG), see below */
+
 /* Opt-in, bounded DRAW inputs for firmware-state regression.  Snapshot at
  * consumption time: submission-end memory can already contain later writes. */
 static void gpu_dump_draw_inputs(MiBandGpu *gpu, const uint8_t *data,
@@ -1598,6 +1600,7 @@ static bool gpu_draw_path(MiBandGpu *gpu, const uint8_t *data, size_t length)
     GpuPaint paint;
     unsigned sample_grid = quality == 3 ? 4 : quality == 1 ? 2 : 1;
 
+    ours_fade_note(gpu);
     gpu_dump_draw_inputs(gpu, data, length, false);
     if (!gpu_paint_state_supported(gpu, false)) {
         qemu_log_mask(LOG_UNIMP,
@@ -1968,6 +1971,7 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
     unsigned sampled_alpha = 0, sampled_rgb = 0, changed = 0;
     uint32_t pen_color = gpu_register_color(gpu->states[0xa02]);
 
+    ours_fade_note(gpu);
     gpu_dump_draw_inputs(gpu, rectangle, 8, true);
     /* Captured reference offscreen chart clear: solid rectangle, not a texture.
      * Source registers still contain the previous draw and must be ignored. */
@@ -2346,6 +2350,164 @@ static void gpu_timing(int64_t begin, uint32_t units, bool rendered)
                 rendered);
         fflush(file);
     }
+}
+
+/*
+ * ours: fade capture, read-only diagnostics for the blend of faded draws (paint mode 0xa101 with a pen alpha, the top byte
+ * of state 0xa02, below 0xff).  Off unless set; both variables are read once, and any non-empty value turns one on.
+ *   OURS_GPU_FADE_DIR=<folder>: a submission whose only draw is such a draw is written to <folder>/cap-NNN/ (at most 24):
+ *     target-before.bin  the draw's target, taken at the draw before it paints: address state 0xa11, row stride 0xa12
+ *                        (as the target layout gives it for the format in 0xa10), height 0xa13 >> 16; a target of 0 or
+ *                        more than OURS_FADE_MAX_TARGET bytes, or not all in RAM, is not captured (nothing is written);
+ *     target-after.bin   the same bytes when the submission has ended;
+ *     source.bin         the source: address 0xa29, stride 0xa2b, height 0xa2f >> 16 (only when 1 byte to less than
+ *                        OURS_FADE_MAX_SOURCE and readable; else the capture has no source.bin and source_bytes=0);
+ *     states-le.bin      all 4096 states at the draw, little-endian;  meta.txt  the stream and the main states.
+ *   OURS_GPU_FADE_LOG=<non-empty>: one "ours-fadelog" line (time, source format 0xa25, pen 0xa02) in the QEMU log (-d unimp)
+ *     for each of the first 600 draws in mode 0xa101.
+ * With MIBAND_GPU_VERIFY=1 a draw is drawn twice; only the second (the one that is kept unless the two differ) is noted.
+ * Every address comes from the GPU's own state at the draw; nothing here names a guest buffer.
+ * Not locked: the replay worker (miband_gpu_worker.c) reaches the same draw path but nothing submits to it; lock these if it does.
+ */
+#define OURS_FADE_MAX_CAPS 24
+#define OURS_FADE_MAX_TARGET (4u << 20)
+#define OURS_FADE_MAX_SOURCE (1u << 20)
+
+static int ours_fade_mode = -1;   /* -1 not read yet; else bit 0 = OURS_GPU_FADE_DIR set, bit 1 = OURS_GPU_FADE_LOG set */
+static const char *ours_fade_dir;
+static unsigned ours_fade_draws;  /* draws of the current submission */
+static bool ours_fade_have;       /* the first faded draw of the submission was noted */
+static uint32_t ours_fade_states[0x1000];
+QEMU_BUILD_BUG_ON(sizeof(ours_fade_states) != sizeof(((MiBandGpu *)NULL)->states));
+static uint32_t ours_fade_target_addr, ours_fade_target_stride, ours_fade_target_height;
+static uint8_t *ours_fade_before;
+static size_t ours_fade_target_bytes;
+static uint8_t *ours_fade_src;
+static size_t ours_fade_src_bytes;
+
+static int ours_fade_flags(void)
+{
+    if (ours_fade_mode < 0) {
+        const char *log = g_getenv("OURS_GPU_FADE_LOG");
+
+        ours_fade_dir = g_getenv("OURS_GPU_FADE_DIR");
+        ours_fade_mode = (ours_fade_dir && *ours_fade_dir ? 1 : 0) | (log && *log ? 2 : 0);
+    }
+    return ours_fade_mode;
+}
+
+static void ours_fade_clear(void)
+{
+    ours_fade_draws = 0;
+    ours_fade_have = false;
+    g_free(ours_fade_before);
+    ours_fade_before = NULL;
+    g_free(ours_fade_src);
+    ours_fade_src = NULL;
+}
+
+/* At every draw: count it; remember the first faded 0xa101 draw of the submission, with its target before it paints. */
+static void ours_fade_note(MiBandGpu *gpu)
+{
+    uint32_t mode = gpu->states[0xa00];
+    int flags = ours_fade_flags();
+
+    if (!flags || gpu->paint_reference) {   /* MIBAND_GPU_VERIFY's first (reference) drawing of a draw is not noted */
+        return;
+    }
+    ours_fade_draws++;
+    if ((flags & 2) && mode == 0x0000a101) {
+        static unsigned logged;
+
+        if (logged < 600) {
+            logged++;
+            qemu_log_mask(LOG_UNIMP, "ours-fadelog t=%" PRId64 "ms a25=%08x pen=%08x\n",
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000000,
+                          gpu->states[0xa25], gpu->states[0xa02]);
+        }
+    }
+    if (!(flags & 1) || ours_fade_have || mode != 0x0000a101 || (gpu->states[0xa02] >> 24) == 0xff) {
+        return;
+    }
+    {
+        uint32_t format = gpu->states[0xa10], width = gpu->states[0xa13] & 0xffff, height = gpu->states[0xa13] >> 16;
+        uint32_t stride = gpu->states[0xa12];
+        uint32_t ss = gpu->states[0xa2b], sh = gpu->states[0xa2f] >> 16;
+        size_t bytes, sbytes = (size_t)ss * sh;
+        const uint8_t *target, *src;
+
+        if (!miband_gpu_target_layout(format, gpu->states[0xa12], width, &stride)) {
+            stride = gpu->states[0xa12];   /* a format the renderer does not draw: the register stride as it is */
+        }
+        bytes = (size_t)stride * height;
+        target = bytes && bytes <= OURS_FADE_MAX_TARGET ? gpu_target_ptr(gpu, gpu->states[0xa11], bytes) : NULL;
+        if (!target) {
+            return;
+        }
+        src = sbytes && sbytes < OURS_FADE_MAX_SOURCE ? gpu_psram_ptr(gpu, gpu->states[0xa29], sbytes) : NULL;
+        memcpy(ours_fade_states, gpu->states, sizeof(ours_fade_states));
+        ours_fade_target_addr = gpu->states[0xa11];
+        ours_fade_target_stride = stride;
+        ours_fade_target_height = height;
+        ours_fade_target_bytes = bytes;
+        ours_fade_before = g_memdup2(target, bytes);
+        ours_fade_src = src ? g_memdup2(src, sbytes) : NULL;
+        ours_fade_src_bytes = src ? sbytes : 0;
+        ours_fade_have = true;
+    }
+}
+
+static void ours_fade_file(const char *dir, const char *name, const void *data, size_t len)
+{
+    gchar *f = g_build_filename(dir, name, NULL);
+
+    g_file_set_contents(f, data, len, NULL);
+    g_free(f);
+}
+
+/* At the end of every submission: write the capture when the noted faded draw was the only draw. */
+static void ours_fade_submitted(MiBandGpu *gpu, uint32_t cmd_address, uint64_t bytes)
+{
+    static unsigned n;
+
+    if (!(ours_fade_flags() & 1)) {
+        return;
+    }
+    if (ours_fade_have && ours_fade_draws == 1 && n < OURS_FADE_MAX_CAPS) {
+        const uint8_t *after = gpu_target_ptr(gpu, ours_fade_target_addr, ours_fade_target_bytes);
+        gchar *d = g_strdup_printf("%s/cap-%03u", ours_fade_dir, n);
+        const uint32_t *st = ours_fade_states;
+        uint32_t *le = g_new(uint32_t, G_N_ELEMENTS(ours_fade_states));   /* 16 KiB: on the heap, not the vCPU stack */
+        gchar *meta;
+
+        g_mkdir_with_parents(d, 0755);
+        meta = g_strdup_printf("stream_addr=%08x stream_bytes=%" PRIu64 " target_addr=%08x target_stride=%u "
+                               "target_height=%u target_bytes=%zu source_bytes=%zu mode=%08x a02=%08x a25=%08x "
+                               "a29=%08x a2b=%u a2f=%08x a10=%08x a11=%08x a12=%08x a13=%08x a39=%08x a3a=%08x "
+                               "a18=%08x a19=%08x a1c=%08x a1d=%08x a20=%08x a21=%08x a2c-a2e=%08x,%08x,%08x\n",
+                               cmd_address, bytes, ours_fade_target_addr, ours_fade_target_stride,
+                               ours_fade_target_height, ours_fade_target_bytes, ours_fade_src_bytes, st[0xa00],
+                               st[0xa02], st[0xa25], st[0xa29], st[0xa2b], st[0xa2f], st[0xa10], st[0xa11],
+                               st[0xa12], st[0xa13], st[0xa39], st[0xa3a], st[0xa18], st[0xa19], st[0xa1c],
+                               st[0xa1d], st[0xa20], st[0xa21], st[0xa2c], st[0xa2d], st[0xa2e]);
+        ours_fade_file(d, "meta.txt", meta, strlen(meta));
+        g_free(meta);
+        ours_fade_file(d, "target-before.bin", ours_fade_before, ours_fade_target_bytes);
+        if (after) {
+            ours_fade_file(d, "target-after.bin", after, ours_fade_target_bytes);
+        }
+        if (ours_fade_src) {
+            ours_fade_file(d, "source.bin", ours_fade_src, ours_fade_src_bytes);
+        }
+        for (unsigned i = 0; i < G_N_ELEMENTS(ours_fade_states); i++) {
+            stl_le_p(&le[i], st[i]);
+        }
+        ours_fade_file(d, "states-le.bin", le, sizeof(ours_fade_states));
+        g_free(le);
+        g_free(d);
+        n++;
+    }
+    ours_fade_clear();
 }
 
 /* ours: capture every submitted command buffer to $OURS_GPU_STREAM_DIR/stream-NNNNN.bin
@@ -2762,7 +2924,11 @@ bool miband_gpu_write(MiBandGpu *gpu, hwaddr address, unsigned size,
                     /* No option or IRQ-enable bit can establish ownership. */
                     gpu->async->fallback_unverified++;
                 }
+                if (ours_fade_flags() & 1) {
+                    ours_fade_clear();
+                }
                 rendered_ok = gpu_run_command(gpu);
+                ours_fade_submitted(gpu, gpu->cmd_address, value * 8);
                 gpu_timing(begin, gpu->cmd_size, rendered_ok);
                 if (gpu->async) {
                     uint64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) -
