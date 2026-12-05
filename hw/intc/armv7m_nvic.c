@@ -2695,6 +2695,8 @@ static MemTxResult nvic_sysreg_write(void *opaque, hwaddr addr,
     return MEMTX_OK;
 }
 
+void (*armv7m_nvic_cache_op_hook)(int cpu_index, uint32_t offset, uint32_t value);
+
 /* QEMU has coherent guest RAM and does not implement a separate cache.
  * These privileged word writes have no stateful effect, so TCG may complete
  * them without serializing unrelated AMP cores through the global I/O lock.
@@ -2718,6 +2720,11 @@ static bool nvic_cache_write_is_nop(void *opaque, hwaddr addr, uint64_t value,
     case 0xf74: /* DCCISW */
     case 0xf78: /* BPIALL */
         trace_nvic_sysreg_write(addr, value, size);
+        if (unlikely(armv7m_nvic_cache_op_hook)) {
+            NVICState *s = opaque;
+
+            armv7m_nvic_cache_op_hook(s->cpu ? CPU(s->cpu)->cpu_index : -1, addr, value);
+        }
         return true;
     default:
         return false;

@@ -798,7 +798,6 @@ FILE	accel/tcg/monitor.c	43cc2e050895b1424c75610cb5872ea69bb9eb11
 FILE	accel/tcg/tcg-all.c	bd1e093eef1998ba99c00ea47621698f9fcd2b1d
 FILE	hw/arm/Kconfig	d2b7a4470fee1c1c4eb241ecaaf47aa1355a95b0
 FILE	hw/arm/armv7m.c	e5cb9249c836a73faeae06f2874316c0431f89ac
-FILE	hw/intc/armv7m_nvic.c	98b076ccae6c24e18d7f6708c96c64af2549afee
 FILE	hw/sd/core.c	4b30218b5202a91dff1d18bc6f40b211d0587312
 FILE	hw/sd/meson.build	bbb75af0c9bcbac4da159134e3ce1f39e441f65f
 FILE	hw/sd/sd.c	029f11dd4d7fe4ca2dd99599b212a3a8fd331d1f
@@ -809,7 +808,6 @@ FILE	include/exec/exec-all.h	2fe0a1584fc2b4893c98ceeef6d197842c9e0d47
 FILE	include/exec/memory.h	c79a94016d19b80cd3e498293dc0b4b5a0b30b04
 FILE	include/hw/arm/armv7m.h	2120f8f158b124918bfd44b6ae9d10db537df723
 FILE	include/hw/core/cpu.h	9c648e700f257cc8f5bea98e46fefcd6190ce617
-FILE	include/hw/intc/armv7m_nvic.h	af0d92c5f1fd625457ef46ee1b649cb5f55c26a5
 FILE	include/hw/sd/sd.h	29efcb2d7dfb53af41ab7598290f2eb2a9605918
 FILE	include/hw/sd/sdhci.h	70ebee24d6b69927e1e212f7961e915a167e9b8e
 FILE	os-win32.c	5e813cc6e0ef91fbedfe173910f68556ef9aae31

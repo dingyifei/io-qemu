@@ -182,7 +182,7 @@ hw/arm/best1503_package_config.h
 hw/arm/aw86225.c	1	2
 hw/arm/bes1806p.c	1	2
 hw/arm/bes_runtime_config.c	0	2
-hw/arm/best1700.c	43	1732
+hw/arm/best1700.c	43	1734
 hw/arm/best1700_aon.c	0	8
 hw/arm/best1700_aon.h	0	9
 hw/arm/best1700_btc_aon.c	1	5
@@ -214,7 +214,7 @@ hw/arm/cst9217.c	1	2
 hw/arm/gpio_button.c	1	112
 hw/arm/guest_power.c	1	2
 hw/arm/miband_display_bridge.c	0	3
-hw/arm/miband_gpu.c	28	427
+hw/arm/miband_gpu.c	28	469
 hw/arm/miband_panel_device.c	0	3
 
 # C. QEMU files that the project's backport patches changed (26 files). They are QEMU files and keep their QEMU licences;

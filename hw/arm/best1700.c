@@ -34,6 +34,7 @@
 #include "miband_display_bridge.h"
 #include "miband_lcdc.h"
 #include "miband_gpu.h"
+#include "miband_gpu_detect.h"
 #include "miband_panel_device.h"
 #include "best1700_ispi.h"
 #include "best1700_ispi_bus.h"
@@ -5243,6 +5244,7 @@ static void best1700_init(MachineState *machine)
     miband_gpu_init(&s->gpu, NULL, 0, NULL, 0, getenv("OURS_GPU_WITHHOLD_UNRENDERED") == NULL, true);
     miband_gpu_set_bus(&s->gpu, BEST1700_GPU_BASE, 0x265, 0x2002, 0x420, 0,
                        s, best1700_gpu_memory);
+    miband_gpu_det_setup(best1700_gpu_memory, s);   /* ours: GPU detector switches (H92, H93); default off, nothing installed */
     miband_gpu_connect_irq(&s->gpu,
                           qdev_get_gpio_in(DEVICE(&s->core[0].cpu),
                                            BEST1700_GPU_IRQ));

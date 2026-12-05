@@ -5,6 +5,7 @@
 #include "miband_gpu.h"
 #include "miband_gpu_worker.h"
 #include "miband_gpu_pixels.h"
+#include "miband_gpu_detect.h"   /* ours: GPU detectors (H92, H93), default off */
 #include <math.h>
 
 #define GPU_BASE 0x40220000
@@ -729,6 +730,20 @@ static uint32_t gpu_source_sample(MiBandGpu *gpu, const uint8_t *src,
                                   uint32_t stride, int x, int y,
                                   GpuSourceKind kind)
 {
+    if (unlikely(miband_gpu_det_active)) {
+        /* ours (GPU detectors): the bytes this texel read touches */
+        unsigned b = kind == GPU_SOURCE_A8_LINEAR || kind == GPU_SOURCE_A8_POINT ? 1 :
+                     kind == GPU_SOURCE_INDEX4_POINT ? 0 :
+                     kind == GPU_SOURCE_BGRA8888_POINT || kind == GPU_SOURCE_BGRA8888_BILINEAR ||
+                     kind == GPU_SOURCE_BGRA8888_LINEAR_PAD ? 4 :
+                     kind == GPU_SOURCE_BGR888_POINT || kind == GPU_SOURCE_BGR888_BILINEAR ||
+                     kind == GPU_SOURCE_BGR888_GAUSSIAN || kind == GPU_SOURCE_BGRA5658_POINT ||
+                     kind == GPU_SOURCE_BGRA5658_BILINEAR ? 3 :
+                     kind == GPU_SOURCE_BGRA5551_POINT || kind == GPU_SOURCE_BGR565_POINT ||
+                     kind == GPU_SOURCE_BGR565_BILINEAR ? 2 : 1;
+
+        miband_gpu_det_source(src + (size_t)y * stride + (b ? (size_t)x * b : (size_t)x / 2), b ? b : 1, x, y);
+    }
     if (kind == GPU_SOURCE_BGRA5551_POINT) {
         return miband_gpu_pixel_read(src + (size_t)y * stride + (size_t)x * 2,
                                     0x105);
@@ -1006,10 +1021,16 @@ static unsigned gpu_paint_pixel(MiBandGpu *gpu, uint8_t *pixel,
         }
     }
     alpha = source >> 24;
+    if (unlikely(miband_gpu_det_active) && (mode & 0xf00) != 0) {
+        miband_gpu_det_target_read(packed, packed_bytes);   /* ours: blend reads the destination */
+    }
     if ((mode & 0xf00) == 0) {
         /* NONE replaces the destination, including filtered alpha. It must
          * not use SRC_OVER when preparing an offscreen image. */
         miband_gpu_pixel_write(packed, format, source);
+        if (unlikely(miband_gpu_det_active)) {
+            miband_gpu_det_target_written(packed, packed_bytes);
+        }
         return memcmp(before, packed, packed_bytes) != 0;
     } else if ((mode & 0xf00) == 0x400) {
         /* Coverage interpolates D with D*Sa. Applying coverage to Sa first
@@ -1039,6 +1060,9 @@ static unsigned gpu_paint_pixel(MiBandGpu *gpu, uint8_t *pixel,
         }
     }
     miband_gpu_pixel_write(packed, format, ldl_le_p(channels));
+    if (unlikely(miband_gpu_det_active)) {
+        miband_gpu_det_target_written(packed, packed_bytes);
+    }
     return memcmp(before, packed, packed_bytes) != 0;
 }
 
@@ -1104,7 +1128,13 @@ gpu_paint_blend(const GpuPaint *paint, uint32_t format, uint8_t *packed,
     if (paint->blend == 0 ||
         (paint->blend != 0x400 && coverage == 255 && alpha == 255)) {
         miband_gpu_pixel_write(packed, format, source);
+        if (unlikely(miband_gpu_det_active)) {
+            miband_gpu_det_target_written(packed, miband_gpu_pixel_bytes(format));
+        }
         return;
+    }
+    if (unlikely(miband_gpu_det_active)) {
+        miband_gpu_det_target_read(packed, miband_gpu_pixel_bytes(format));   /* ours: blend reads the destination */
     }
     stl_le_p(pixel, miband_gpu_pixel_read(packed, format));
     if (paint->blend == 0x400) {
@@ -1129,6 +1159,9 @@ gpu_paint_blend(const GpuPaint *paint, uint32_t format, uint8_t *packed,
         }
     }
     miband_gpu_pixel_write(packed, format, ldl_le_p(pixel));
+    if (unlikely(miband_gpu_det_active)) {
+        miband_gpu_det_target_written(packed, miband_gpu_pixel_bytes(format));
+    }
 }
 
 /* Instantiate a pixel loop per target format so format tests fold away. */
@@ -2071,6 +2104,9 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
     if (gpu->acknowledged < 32) {
         int sample_x, sample_y;
 
+        if (unlikely(miband_gpu_det_active)) {
+            miband_gpu_det_pause(true);   /* ours: this diagnostic pre-sample is not a GPU read */
+        }
         for (sample_y = 0; sample_y < 8; sample_y++) {
             for (sample_x = 0; sample_x < 8; sample_x++) {
                 uint32_t color = gpu_source_sample(gpu, source, source_stride,
@@ -2078,6 +2114,9 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
                 sampled_alpha += (color >> 24) != 0;
                 sampled_rgb += (color & 0x00ffffff) != 0;
             }
+        }
+        if (unlikely(miband_gpu_det_active)) {
+            miband_gpu_det_pause(false);
         }
     }
     c0 = gpu_float(gpu->states[0xa18]);
@@ -2929,6 +2968,9 @@ bool miband_gpu_write(MiBandGpu *gpu, hwaddr address, unsigned size,
                 }
                 rendered_ok = gpu_run_command(gpu);
                 ours_fade_submitted(gpu, gpu->cmd_address, value * 8);
+                if (unlikely(miband_gpu_det_active)) {
+                    miband_gpu_det_submit_end(gpu->cmd_address);   /* ours: GPU detectors, after the fade capture */
+                }
                 gpu_timing(begin, gpu->cmd_size, rendered_ok);
                 if (gpu->async) {
                     uint64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) -

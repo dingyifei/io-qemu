@@ -355,6 +355,37 @@ images and made-up profile values only (no firmware): run it with
 `MIBAND_BEST1700_QEMU=<path to qemu-system-arm> python3 tests/ours/test_best1700_chip_reset_qtest.py -v` from the top of the
 tree.
 
+### GPU detectors
+
+Two opt-in checks for drawing faults that the emulator would otherwise hide, because here the GPU reads guest RAM directly
+and there is no data cache. Both are harness assumptions (H92, H93; `docs/scenarios.md`). They are off when unset or empty;
+with both unset nothing is installed and the machine behaves as before. Flags are printed as guest errors
+(`gpu-detect guest error: <kind> ...`, shown with `-d guest_errors`), and a `gpu-detect summary:` block with flag counts
+and coverage counters goes to stderr at exit. The windows are yours to choose: this tree suggests none (the qtest uses synthetic test windows only).
+Either switch needs single-threaded TCG (`-icount ...` or `-accel tcg,thread=single`) and cannot be combined with
+`MIBAND_GPU_VERIFY=1`; both start refusals exit with status 1. The two windows must not overlap: overlapping addresses
+are refused at start, and two aliases of the same RAM are refused (exit 1) when the second window is first used.
+
+- **`OURS_GPUDET_JUNK=<addr>:<len>`** (H92). After each GPU submission the window is filled with a noise byte derived from
+  each address (never 0x00 or 0xff). A run of `OURS_GPUDET_JUNK_RUN` (default 8, 1 to 1024) consecutive texel reads in
+  the window that still equal the noise gives one `junk` flag: the GPU read bytes that the guest did not write since the
+  last submission. An immediate re-read of the same byte is not counted again, so point, linear and scaled sampling all
+  build runs. This writes guest memory, so a run with it on is not a control; use it on a buffer the guest rewrites before
+  each GPU use. The window must be writable RAM; a ROM or flash window never resolves, so nothing is checked there.
+- **`OURS_GPUDET_STALE=<addr>:<len>`** (H93, `<addr>` 32-byte aligned). Treats the window as write-back cacheable and keeps
+  a shadow of what memory would hold: a line clean (DCCMVAC, DCCMVAU, DCCIMVAC) by the chosen core (`OURS_GPUDET_CORE`, default 0)
+  copies the line into the shadow, a set/way clean copies the whole window, and GPU writes update it. Flags: `stale` (the
+  GPU samples a byte that differs from the shadow: written and not cleaned), `stale-target` (a blended destination byte
+  differs), `inval-drop` (an invalidate discards a CPU or DMA write not yet in memory). After a flag the line is resynced
+  and repeats are counted per line. Not guest-visible. Give the alias that you want treated as cacheable; the GPU's reads
+  through any alias of that RAM are checked.
+
+Each window is resolved to host memory once, on first use; a later change of the memory map or of a security gate for
+that range is not seen by the detectors.
+
+`tests/ours/test_gpu_detect_qtest.py` checks every flag kind with a positive and a negative case and the start refusals,
+with synthetic values only (run it like the chip-reset qtest above; it needs `clang` for its short guest programs).
+
 ## Limits
 
 - **It is slow.** Expect about two host seconds per virtual second on a recent laptop (measured on one machine; yours will

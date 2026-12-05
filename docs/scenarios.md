@@ -125,7 +125,8 @@ Each item is a property of this emulator and not of real hardware. They are numb
 
 ## Machine switches a scenario can run with
 
-The switches of the README section "Chip reset, second boot image, extra DMA instance, NOR remap" are harness assumptions too.
+The switches of the README sections "Chip reset, second boot image, extra DMA instance, NOR remap" and "GPU detectors" are
+harness assumptions too.
 Each is off unless set; with all of them unset nothing below happens. Neither the scenario engine nor the frame counter has a
 reset hook, so the virtual clock, the frame numbers and the steps of a scenario carry on through a reset that `OURS_CHIP_RESET`
 keeps; a `time` trigger keeps counting from the start of the run.
@@ -171,6 +172,18 @@ keeps; a `time` trigger keeps counting from the start of the run.
   `boot_remap.if_offset` and `boot_remap.if_value` it is done only when the little-endian 32-bit NOR word at that flash offset
   holds that value at that moment. The CPU reset handlers have already run, so what they read from the flash at reset is read
   without the window. Which window, where and under which condition are your values (`docs/fwprofile.md`).
+- **H92 (GPU junk detector, `OURS_GPUDET_JUNK=<addr>:<len>`).** Assumes that a byte still holding the noise written
+  after the previous submission is a byte the guest did not write, and that a run of such reads (default 8) cannot happen
+  by chance with real data. It writes the window, so the guest must not read it back with the CPU. Not covered: command
+  buffer fetches, reads outside the window, a row overread shorter than the run length, and the asynchronous submit
+  path.
+- **H93 (GPU stale-data detector, `OURS_GPUDET_STALE=<addr>:<len>`).** A content model of one write-back cache that never
+  evicts: only the chosen core's cache operations are followed, and a clean to the point of unification (DCCMVAU) counts
+  as a clean to memory; a set/way clean is taken as cleaning every line of the window (it can miss stale data, not
+  invent it), and a set/way invalidate (DCISW) as invalidating every line, so a guest that invalidates only some sets
+  or ways gets `inval-drop` flags for lines real hardware would have kept; the model does not know which alias the CPU wrote
+  through, so a CPU or DMA write through another alias of the window looks like a write to the cacheable one. Which
+  alias is cacheable on real hardware is your choice of window, not something this emulator knows.
 
 `OURS_NAND_TRACE=3` is a diagnostic, not an assumption: it adds the controller's plain configuration registers to the NAND
 trace.

@@ -222,4 +222,8 @@ static inline bool armv7m_nvic_can_take_pending_exception(NVICState *s)
 }
 #endif
 
+/* ours (GPU detectors H92, H93): called for each SCB cache-maintenance write (offset 0xf50..0xf78) taken by the
+ * write_is_nop path, with the issuing CPU's index; NULL unless a gpu-detect switch is set. */
+extern void (*armv7m_nvic_cache_op_hook)(int cpu_index, uint32_t offset, uint32_t value);
+
 #endif
