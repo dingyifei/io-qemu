@@ -65,7 +65,15 @@ this repository grants none either: read `NOTICE` and `NOTICE-bes-qemu-files.txt
 
 You need a C compiler (clang or gcc), `ninja`, `python3`, `meson` (QEMU can use its bundled copy), `pkg-config`, GLib and
 pixman development files, and **libfdt** (the device-tree library of dtc). On macOS: `brew install ninja pkg-config glib pixman dtc`.
-On Debian or Ubuntu: `apt install ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev`.
+On Debian or Ubuntu: `apt install ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev git ca-certificates gcc
+clang python3-venv bzip2` (checked on clean Ubuntu 24.04, arm64; `configure` needs `python3-venv` for its virtual environment
+and `bzip2` (meson.build asks for it), and `git` with `ca-certificates` for the subprojects it clones). The build itself needs
+only one of `gcc` and `clang`; the tests need `clang`: the GPU detector qtest builds its short guest programs with it, and the
+host tests under `tests/ours/` (`run-fwprofile-test.sh`, `run-scn-test.sh`, `run-air-test.sh`) use it unless you set `CC=gcc`.
+`configure` builds a Python virtual environment with your `python3`. Pip 25.2 and later no longer ship a module that QEMU
+8.2's `python/scripts/mkvenv.py` needed (older trees stop with `found no usable distlib, please install it`); this tree
+carries upstream QEMU's fix (commit 6ad034e7, "mkvenv: Support pip 25.2"), checked with pip 26. If `configure` still stops
+in that step, give it another Python: `configure --python=/path/to/python3 ...`.
 
 **The archive does not configure offline.** The archive holds only the `.wrap` files of QEMU's subprojects (`subprojects/*.wrap`),
 not the subprojects. `configure` needs `keycodemapdb` and, unless a system libfdt is installed, `dtc`; when the folders are not
@@ -115,22 +123,37 @@ Still in the build directory of the block above (`SRC` is still set; otherwise `
 
 ```sh
 "$SRC/scripts/finish-binary.sh" qemu-system-arm
-"$SRC/scripts/check-release.sh" "$SRC" --binary qemu-system-arm --allow-skip
+"$SRC/scripts/check-release.sh" "$SRC" --binary qemu-system-arm --allow-skip --git-tracked
 ```
 
 `--allow-skip` is needed because the scans for firmware-derived text need files that only the owner of a firmware has (the
 check prints `INCOMPLETE`; the exit status stays 0 only if every check that could run passed, and without `--allow-skip` an
-incomplete run exits with status 2). Check (h) is the one that matters for the binary.
+incomplete run exits with status 2). Check (h) is the one that matters for the binary. With `--git-tracked`, when `SRC` is
+a git clone, the check reads only the files git tracks: the clone's `.git`, the build output and the subprojects that
+`configure` clones are left out. It runs git with `core.fsmonitor` and hooks turned off; if git cannot list the clone (for
+example it belongs to another user, see `safe.directory`) or `SRC` holds no `.git`, the check says so and reads every file.
+Every `--git-tracked` run ends with a line saying that it was a checkout check, not a release check, also when git did not
+list the tree (the line then says that every file was read, but the relaxed user-name rule was used). Without `--git-tracked` a directory is
+read whole, as an archive always is, `.git` included, and the run is a release check: it counts your user name anywhere (see
+"Export and checks"). A release is the archive of `scripts/export-release.sh` (below); check that archive.
 
 **On macOS this step is required before you give the binary to anybody.** The compiler options above do not reach the
 paths that the macOS linker writes into the debug map of the symbol table, so a binary that was only built still holds the
 absolute path of your build directory, and with it your home directory and user name, thousands of times.
 `scripts/finish-binary.sh` removes the debug map (`strip -S`), signs the file again with an ad-hoc signature
 (`codesign -s - --force`; a changed arm64 binary does not run without one) and then searches the whole file for your home
-directory and user name. It changes the file in place, so keep a copy if you want the unfinished one. Check (h) of
+directory and user name. In the binary the user name is searched as a path component (right after `/` or `\`, and not
+followed by a letter or digit, so `/tmp/name-build` counts), where a build
+leaves it, so a name that is also an ordinary word, such as `root` or `builder`, does not match the binary's own text;
+`--user-substring` searches it anywhere, case-insensitive. The path-component rule misses the name after any other
+character (`-`, `_`, `~` or a letter): if your user name is not an ordinary word, run `finish-binary.sh --user-substring`
+instead. It changes the file in place, so keep a copy if you want the
+unfinished one. Check (h) of
 `scripts/check-release.sh --binary` accepts only a finished binary: it fails on any home path or user name, on remaining
-debug-map entries and on a signature that does not verify. A ninja rebuild replaces the finished file, so run the step
-again after every build. A boot snapshot (below) is tied to the build that made it: take snapshots with the binary you keep.
+debug-map entries and on a signature that does not verify. It searches the user name by the rule of its run: as a path
+component in the checkout check above (`--git-tracked`, the rule of `finish-binary.sh`), anywhere in a release check. A
+ninja rebuild replaces the finished file, so run the step again after every build. A boot snapshot (below) is tied to the
+build that made it: take snapshots with the binary you keep.
 
 `qemu-system-arm -machine help` lists the machines. The one this tree is for is `miband-best1700`;
 `qemu-system-arm -machine miband-best1700,help` lists its properties. (`miband-best1502p` is a second, smaller machine
@@ -386,6 +409,27 @@ that range is not seen by the detectors.
 `tests/ours/test_gpu_detect_qtest.py` checks every flag kind with a positive and a negative case and the start refusals,
 with synthetic values only (run it like the chip-reset qtest above; it needs `clang` for its short guest programs).
 
+### GPU source origin
+
+The GPU model reads the image unit's state 0xa2d as the origin, in texels, of the source rectangle inside the source
+image: x in bits 0 to 15, y in bits 16 to 31. The rectangle's size is state 0xa2f, the image base 0xa29 and its stride
+0xa2b, so texel (u, v) of the rectangle is texel (x + u, y + v) of the image. The open VGLite driver sends the source
+rectangle origin in this state (its rectangle blit and image copy send it; its plain blits and pattern draws send 0).
+The origin applies to rectangle blits and to path draws with an image pattern, for every source format and filter.
+Earlier versions of this tree ignored 0xa2d, so a draw with a nonzero origin read the start of the image instead.
+
+- On by default, on every machine of this tree that has this GPU model (`miband-best1700`, `miband-best1502p` and
+  `bes1503`).
+  `OURS_GPU_SRC_ORIGIN=0` restores the old model (0xa2d ignored). Unset, empty or `1` keeps the default;
+  any other value is refused at start (exit 1).
+- Inferred, not documented: the origin is added in texel space (an odd x origin of a 4-bit format keeps its nibble), and
+  the edge of the source (border colour, PAD clamp, filter taps) is the rectangle's edge, not the image's.
+- A draw whose origin moves the read past the stride or past the end of RAM is rejected: nothing is drawn.
+
+`tests/ours/test_gpu_srcorigin_qtest.py` checks every accepted source format, as a blit and as a path pattern, with
+synthetic values only (run it like the chip-reset qtest above). With `MIBAND_BEST1700_QEMU_REF` set to a binary without
+the source origin, it also checks that this binary with `OURS_GPU_SRC_ORIGIN=0` draws the same pixels.
+
 ## Limits
 
 - **It is slow.** Expect about two host seconds per virtual second on a recent laptop (measured on one machine; yours will
@@ -403,17 +447,28 @@ with synthetic values only (run it like the chip-reset qtest above; it needs `cl
 
 ## Export and checks
 
-`scripts/export-release.sh <ref> <out>` writes the release archive from a clean git ref. It leaves out QEMU's prebuilt firmware
+`scripts/export-release.sh <ref> <out>` writes the release archive from a clean git ref (`.tar.gz` is appended to `<out>` when
+it does not end in it). It leaves out QEMU's prebuilt firmware
 blobs (`scripts/release-omitted.list`), writes the tar without a git commit id (the pax global header of `git archive` is dropped),
 owned by `root:root`, every member with the mtime of the commit, and checks that before it moves the file into place.
-`scripts/check-release.sh <archive-or-dir> [--binary FILE] [options]` checks an archive or an extracted tree:
+`scripts/check-release.sh <archive-or-dir> [--binary FILE] [options]` checks an archive or an extracted tree. **This default
+run is the release check, the one to run before you publish**; `--git-tracked` (the clone check under "Build") is a lighter
+checkout check for a git clone, and says so at the end:
 
-- (a) excluded sources, in file names and contents; (b) home paths and user names; (c) firmware, NAND, snapshot, dump and frame
-  files, any binary that is not a known stock QEMU file, any non-stock file over 1 MiB, any non-UTF-8 text, text-encoded dumps, and
+- (a) excluded sources, in file names and contents; (b) home paths and user names: the release check counts a user name
+  anywhere in our files and symlink targets, case-insensitive, so hits on ordinary words are expected; read each: a real
+  leak is a path, an e-mail or a sign-off. A checkout check (`--git-tracked`) counts it only as a path component or as
+  `name@` and lists a whole-word match in our text files as information (`--user-substring` makes it count the name
+  anywhere). In the release check a home path, the Mac user-folder prefix and `name@` fail in every file, and in a file that
+  is byte for byte QEMU's or the project's only a bare user name is shown as information; a checkout check shows any match
+  in such a file as information; (c) firmware,
+  NAND, snapshot, dump and frame files, any binary that is not a known stock QEMU file, any non-stock file over 1 MiB, any non-UTF-8 text, text-encoded dumps, and
   the omitted `pc-bios/` blobs (they must not be present); (d) the SPDX line on our whole-file entries; (e) no `.git`, build
   folders or caches; (f) the required files; (i) every file is accounted for: byte for byte QEMU (a hash per directory in
   `scripts/release-blobs.list`), the bes-qemu project's (a blob id there or a line in `NOTICE-bes-qemu-files.txt`) or ours
-  (`scripts/release-ours.list`); a file in no manifest, an edited stock file and a missing stock file fail;
+  (`scripts/release-ours.list`); a file in no manifest, an edited stock file and a missing stock file fail. With `--git-tracked`, on a
+  git clone (a directory, never an archive) the checks read the tracked files only (`git ls-files`), print how many other files
+  they left out; every `--git-tracked` run, with or without a listing, ends by saying that this was a checkout check, not a release check;
 - (g) a scan of our own lines (whole files and our hunks) for firmware-derived content, decided against `scripts/keep-hits.tsv`,
   the table of the expected hits (path, kind and count, no hit text). It fails on a hit outside the table or above its counts, and it
   prints the table's heading OWNER-PUBLISHED: hardware models and tables written from reading the firmware, listed there (the owner decided on 2026-11-15
@@ -422,7 +477,8 @@ owned by `root:root`, every member with the mtime of the commit, and checks that
   of the 32-bit words and printable strings of your images. With it, (g) counts every hex literal of 6 or more digits (suffixes
   and comments included) and compares it with those words, and compares string literals and comments with those strings.
   `scripts/gen-keep-table.py` makes the table;
-- (h) with `--binary`: a finished binary (above) with no home path or user name in it.
+- (h) with `--binary`: a finished binary (above) with no home path or user name in it; the user name is searched by the rule
+  of the run: anywhere in the release check, as a path component in a checkout check (as `finish-binary.sh` searches it).
 
 **A run that skipped one of those private inputs prints `INCOMPLETE` and exits with status 2**; `--allow-skip` makes it exit 0 if
 everything that could run passed. Exit status 1 is a failed check, 64 a usage error.
@@ -430,4 +486,12 @@ everything that could run passed. Exit status 1 is a failed check, 64 a usage er
 `scripts/gen-release-ours.py` regenerates the manifests the checks read. It needs only public inputs: QEMU 8.2.10 (a git
 repository that holds commit f671ce1, or an unpacked `qemu-8.2.10.tar.xz` given as `--upstream-dir`) and a checkout of the bes-qemu
 project at commit 04ea786 (`--bes-qemu`); if one is missing it says which and how to get it. The committed manifests are enough for
-`check-release.sh`. Run the checks before you publish anything.
+`check-release.sh`. Before you publish anything, run the release check on the archive, with the private inputs of (g) and
+`--binary` for any binary you pass on.
+
+## Reporting problems
+
+Report problems and ask questions in the issues of this repository on GitHub. This tree is not QEMU's own repository: the
+QEMU project does not handle it, so do not send its problems to QEMU's lists or tracker. Please give the commit you built,
+your host system, how you configured it and the command line you ran. Do not attach firmware, run images, NAND or
+snapshot files, frames or logs that contain firmware bytes; describe what you saw instead.

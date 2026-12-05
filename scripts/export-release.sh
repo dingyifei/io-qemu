@@ -7,7 +7,8 @@
 # and an existing output file. Prints the commit, the sha256 and the size. Never touches the network or any remote.
 # The archive carries no git commit id: the pax global header of `git archive` is dropped, every member is owned by root:root,
 # every member has the mtime of the commit, and the gzip header has no name and no time. The script verifies that before it
-# moves the file into place (the commit id must not occur in the first 1 KiB of the tar stream or anywhere in a tar header).
+# moves the file into place (the commit id must not occur in the first 1 KiB of the tar stream or anywhere in a tar header;
+# the owner of every member is read from the tar headers with Python's tarfile).
 # A binary built from the archive is NOT made here: finish it with scripts/finish-binary.sh before you share it.
 # Optional: BES_QEMU_SRC=<checkout of the bes-qemu project> makes it also verify that the manifests are current
 # (scripts/gen-release-ours.py --check).
@@ -42,7 +43,23 @@ gzip -dc "$out.part" > "$tmp_tar"
 if head -c 1024 "$tmp_tar" | grep -a -q "$commit"; then echo "refusing: the commit id is in the first 1 KiB of the tar stream" >&2; exit 1; fi
 if grep -a -q "$commit" "$tmp_tar"; then echo "refusing: the commit id occurs in the archive" >&2; exit 1; fi
 if head -c 512 "$tmp_tar" | grep -a -q 'pax_global_header'; then echo "refusing: a pax global header is present" >&2; exit 1; fi
-if tar -tvf "$tmp_tar" | awk '{print $2}' | grep -v -x 'root/root' | grep -q .; then echo "refusing: a member is not owned by root:root" >&2; exit 1; fi
+# every member owned by root:root, read from the tar headers with Python's tarfile (the listing of tar -tv differs between tars)
+python3 -I -B - "$tmp_tar" <<'PY' || { echo "refusing: a member is not owned by root:root" >&2; exit 1; }
+import sys, tarfile
+want = (0, 0, 'root', 'root')
+n, bad = 0, []
+with tarfile.open(sys.argv[1], 'r:') as t:
+    for m in t:
+        n += 1
+        if (m.uid, m.gid, m.uname, m.gname) != want:
+            bad.append('%s (uid %d, gid %d, %s:%s)' % (m.name, m.uid, m.gid, m.uname, m.gname))
+for b in bad[:10]:
+    print('not owned by root:root: ' + b, file=sys.stderr)
+if bad or not n:
+    print('%d of %d member(s) not owned by root:root' % (len(bad), n), file=sys.stderr)
+    sys.exit(1)
+print('owner   %d members, every one uid 0, gid 0, root:root' % n)
+PY
 mv "$out.part" "$out"
 sz=$(wc -c < "$out" | tr -d ' ')
 echo "commit  $commit"

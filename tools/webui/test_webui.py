@@ -121,7 +121,7 @@ class LiveTest(unittest.TestCase):
                         self.assertEqual(up - down, 200_000_000 if action == "press" else 1_800_000_000)
         self.assertFalse(any(b"wait" in c for c in self.state.commands))
 
-    def test_planned_step_bounds_presets_and_hello(self):
+    def test_step_setter_bounds_presets_and_hello(self):
         for n in (1, 50, 100, 200, 400, 800, 2047):
             status, raw, _ = self.request("POST", "/api/step", {"counts": n})
             result = json.loads(raw)

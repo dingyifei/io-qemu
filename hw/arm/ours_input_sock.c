@@ -19,8 +19,8 @@
  *   TICK (OURS_INPUT_TICK_MS=<n>, or the fallback when the run has no -icount): ONE virtual-clock timer ticks every n ms (default 10) of virtual
  *   time, armed at machine init and re-armed only from its own callback. A command is applied at the next tick and logged with the tick time.
  *   OBS: the armed timer changes the guest-visible timing (the run is deterministic, but it is not the run without
- *   the socket), so the S4 snapshot key carries the tick (ours_input_tick_key) and a replay of a tick log is a script run with the same tick
- *   (inputctl.py replay). Under -icount it is meant for comparison only.
+ *   the socket), so the S4 snapshot key carries the tick (ours_input_tick_key); a tick log is not replayed by OURS_INPUT_REPLAY: send its
+ *   commands again, as a script, with the same tick. Under -icount it is meant for comparison only.
  *
  * Knob: `knob +1` / `knob -1` is ONE CLICK of the current step (counts per click; it starts as OURS_INPUT_KNOB_STEP, default 400); it is not
  * one count. `knob step <n>` changes the step (answered at once: "ok step=<n>"; the new value is what `hello` reports as knob_step and what later
@@ -930,7 +930,7 @@ static void load_replay(const char *path)
         }
         if (!strncmp(line, "# ours-input-log ", 17)) {
             if (header || strncmp(line, "# ours-input-log v2 carrier=hook ", 33)) {
-                error_report("input-sock: %s:%d: not a v2 hook-carrier press log header (a tick log is replayed as scripts: inputctl.py replay)",
+                error_report("input-sock: %s:%d: not a v2 hook-carrier press log header (a tick log is not replayed here: send its commands again as a script with the same tick)",
                              path, ln);
                 exit(1);
             }

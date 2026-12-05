@@ -5,7 +5,6 @@
 # FILE <TAB> path <TAB> git blob id: a file that is byte for byte the bes-qemu project's file as its tool integrates it (NOTICE
 #   section A and A2), or a QEMU file that only the project's backport patches changed (section C, not edited by us).
 DIR	.	58	9f086701dab39047
-DIR	.github/workflows	1	c1862c4f8bfe6a5f
 DIR	.gitlab-ci.d	18	49baa2a39b607f58
 DIR	.gitlab-ci.d/cirrus	4	abfc3f5a7854ed44
 DIR	.gitlab-ci.d/custom-runners	4	0bd412f885fa6088
@@ -377,7 +376,7 @@ DIR	python/qemu	1	7ee5f7198e2fbbb1
 DIR	python/qemu/machine	6	190909a94da18752
 DIR	python/qemu/qmp	12	2b0656e79d2c0d90
 DIR	python/qemu/utils	8	9c6d7c05183a9ff5
-DIR	python/scripts	2	5a895a13da783cbe
+DIR	python/scripts	1	0110b8fd7d8a1ab5
 DIR	python/tests	8	4c597a65a98ef7b5
 DIR	python/wheels	2	f93bc52a96ab2693
 DIR	qapi	58	f8acddfe6add7226

@@ -6,7 +6,19 @@ directly on a directory: python3 -I scripts/check-release.py <dir> [options]. Re
 Checks (each prints PASS / FAIL / INFO / SKIP and counts):
   (a) excluded-source names, in file names and contents (text and binary), case-insensitive; a short allowlist
       names the one known upstream QEMU phrase that contains one of them
-  (b) no home path of the person who built it, and not their user name, in any file or symlink target
+  (b) no home path of the person who built it, and not their user name, in any file or symlink target. A release check (the
+      default: an archive, or a directory checked without --git-tracked; the check to run before you publish) counts the user
+      name anywhere in the text, case-insensitive. Hits on ordinary words are expected then; read each: a real leak is a path,
+      an e-mail or a sign-off. A checkout check (--git-tracked, below) searches it as a path component (right after a / or \\,
+      and not followed by a letter or digit, so that /tmp/name-build and /srv/name_x count) and as the name part of an e-mail
+      address (name@), so that a name that is also a common word ("root", "builder") does not match ordinary text; a
+      whole-word match in one of our text files is listed as INFO, not counted; --user-substring makes a checkout check count
+      the name anywhere too. In a release check a home path, the Mac user-folder prefix and the user name followed by @ fail in
+      every file; only the bare user name in a file that is byte for byte QEMU's or the project's (as (i) checks; the manifests
+      list a file as such only when scripts/gen-release-ours.py found it equal to the QEMU source or to the bes-qemu project's
+      file) is printed as INFO and not counted: such a file holds nothing of the person who built the tree, only ordinary
+      words. A checkout check prints every kind of match in such a file as INFO (for example root's home directory in QEMU's
+      own examples, when the user is root). Symlink targets, also of symlinks to directories, are checked in every run
   (c) no firmware or NAND images, snapshots, dumps or frames, and no unexplained binary: by extension, by magic number,
       by content (a NUL byte, or content that is not valid UTF-8 text), by size (a file over 1 MiB that is not a known
       stock file), and text-encoded dumps (very long hex or base64 lines, long runs of hex lines); the stock upstream binaries
@@ -29,10 +41,23 @@ Checks (each prints PASS / FAIL / INFO / SKIP and counts):
       tables and the chip models that are listed in the same table; the owner decided on 2026-11-15 and, for the chip models, on
       2026-11-26 that they are published (they are counted, not scrubbed).
   (h) optional: --binary FILE, the built emulator binary: home paths, user name, excluded names, AND that the binary is a
-      FINISHED one (scripts/finish-binary.sh: debug map stripped, ad-hoc signed). An unfinished binary fails (h).
+      FINISHED one (scripts/finish-binary.sh: debug map stripped, ad-hoc signed). An unfinished binary fails (h). The user name
+      is searched by the rule of (b): anywhere in a release check, as a path component in a checkout check (the rule that
+      scripts/finish-binary.sh uses unless it is given --user-substring).
   (i) every file is accounted for by a manifest: a file is byte for byte QEMU (a directory hash in scripts/release-blobs.list),
       or the project's file (a blob id there), or listed in NOTICE-bes-qemu-files.txt, or listed in scripts/release-ours.list.
       A file in no manifest, an edited stock file and a missing stock file fail.
+
+Checkout check (--git-tracked): by default a directory is checked whole, like an archive, and that is a release check. With
+  --git-tracked (the clone check of the README), a directory
+  that holds .git (a clone of the repository) is checked as its tracked files (git ls-files): .git itself and the untracked or
+  ignored files (build output, the subprojects that configure clones, caches) are left out, and the run says how many. git runs
+  with core.fsmonitor and hooks turned off, so that the tree's own git config cannot make it run a program. When git cannot list
+  the tree (for example it belongs to another user: safe.directory), or the directory holds no .git, the run says so and checks
+  every file. The user name is searched by the checkout rule of (b) and (h) all the same. Every run that used the checkout rule
+  (--git-tracked, also when git did not list the tree) ends with a line saying that it was a checkout check, not a release
+  check: the release is the archive of scripts/export-release.sh, and check-release.sh checks an archive whole (it passes
+  --no-git, which turns --git-tracked off).
 
 Options: --prov-scan FILE  the provenance scan script that holds the firmware-name regexes (they are read from it with
                            ast, never copied into this tree, so that the release does not carry them);
@@ -42,6 +67,12 @@ Options: --prov-scan FILE  the provenance scan script that holds the firmware-na
          --allow-skip      the scans that need --prov-scan or --fw-words may be skipped (the run prints INCOMPLETE and exits 0
                            when nothing failed); without it a run that skipped them exits with status 2;
          --user NAME       extra user names to look for (the current user name and home directory are always used);
+         --user-substring  in a checkout check, search the user names anywhere in the text (case-insensitive), as a release
+                           check always does; hits on ordinary words are expected: read each (a real leak is a path, an
+                           e-mail or a sign-off);
+         --git-tracked     a checkout check: only the files git tracks when the directory is a git clone, and the user name
+                           as a path component or name@ (above);
+         --no-git          never run git, even with --git-tracked (check-release.sh passes it for an archive);
          --binary FILE     (h); --emit-hits FILE  write every (g) hit as path, kind, count (for scripts/gen-keep-table.py);
          -v                list every hit, not the first 25 per check.
 Exit status: 0 all checks passed and none was skipped (or --allow-skip), 1 a check failed, 2 INCOMPLETE (a scan was skipped and
@@ -214,14 +245,89 @@ class Report:
 
 
 def walk(root):
-    """(relative path, absolute path) of every file and symlink, sorted; directories are not listed."""
+    """(relative path, absolute path) of every file and symlink, sorted; directories are not listed. A symlink to a directory
+    is listed like any other symlink (os.walk puts it among the directories and does not enter it), so that its target is
+    checked too."""
     out = []
     for d, dirs, files in os.walk(root):
         dirs.sort()
-        for f in sorted(files):
+        names = list(files) + [x for x in dirs if os.path.islink(os.path.join(d, x))]
+        for f in sorted(names):
             a = os.path.join(d, f)
             out.append((os.path.relpath(a, root), a))
     return out
+
+
+# git is only asked to list a directory that the user named (never an unpacked archive: check-release.sh passes --no-git).
+# The checked tree's .git/config is read by git; these settings, given on the command line, win over it, so that a config
+# in the tree cannot make git run a program (core.fsmonitor) or a hook, or start a pager.
+GIT_SAFE = ['git', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false']
+GIT_ENV_DROP = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF')
+
+
+def git_tracked(root):
+    """(files, other, None) for a git checkout at root: files are (relative path, absolute path) of the tracked files (files and
+    symlinks that exist on disk; submodule entries and deleted files are left out), sorted; other is the number of other files on
+    disk outside .git. (None, None, reason) when root holds a .git but git cannot list it (reason says why), and
+    (None, None, None) when root holds no .git."""
+    if not os.path.lexists(os.path.join(root, '.git')):
+        return None, None, None
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+    try:
+        r = subprocess.run(GIT_SAFE + ['-C', root, 'ls-files', '-z'], capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL)
+        top = subprocess.run(GIT_SAFE + ['-C', root, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=60, env=env,
+                             stdin=subprocess.DEVNULL)
+    except OSError as e:
+        return None, None, 'git could not be run (%s)' % e
+    except subprocess.SubprocessError as e:
+        return None, None, 'git did not finish (%s)' % e
+    for p in (r, top):
+        if p.returncode != 0:
+            err = p.stderr if isinstance(p.stderr, str) else p.stderr.decode('utf-8', 'replace')
+            msg = (err.strip().splitlines() or ['no message'])[0]
+            if 'dubious ownership' in err:
+                msg += ' (the directory belongs to another user: see `git config --global --add safe.directory`, or check the archive)'
+            return None, None, 'git refused to list it: ' + msg
+    if os.path.realpath(top.stdout.strip()) != os.path.realpath(root):
+        return None, None, 'the directory is not the top of its git checkout'
+    out = []
+    for rel in sorted(set(r.stdout.decode('utf-8', 'surrogateescape').split('\0')) - {''}):
+        a = os.path.join(root, rel)
+        if os.path.islink(a) or os.path.isfile(a):
+            out.append((rel, a))
+    tracked = {rel for rel, _ in out}
+    other = 0
+    for d, dirs, fs in os.walk(root):
+        if os.path.relpath(d, root) == '.':
+            dirs[:] = [x for x in dirs if x != '.git']
+        for f in fs:
+            rel = os.path.relpath(os.path.join(d, f), root)
+            if rel != '.git' and rel not in tracked:
+                other += 1
+    return out, other, None
+
+
+def user_regex(names, substring, email=True):
+    """One case-insensitive bytes regex for the user names: as path components (after / or \\, not followed by a name
+    character) and, with email=True, as the name part of an e-mail address (name@, not preceded by a name character); or
+    anywhere with substring=True (a release check, or --user-substring). None when there is no name. The binary of (h) is
+    searched without the e-mail form, as scripts/finish-binary.sh searches it."""
+    if not names:
+        return None
+    alt = b'|'.join(re.escape(n.encode()) for n in names)
+    if substring:
+        return re.compile(alt, re.I)
+    path = rb'(?<=[/\\])(?:' + alt + rb')(?![A-Za-z0-9])'
+    return re.compile(path + rb'|(?<![A-Za-z0-9_.+-])(?:' + alt + rb')@' if email else path, re.I)
+
+
+def user_word_regex(names):
+    """The user names as whole words, case-insensitive (for the information line of (b)); None when there is no name."""
+    if not names:
+        return None
+    alt = b'|'.join(re.escape(n.encode()) for n in names)
+    return re.compile(rb'(?<![A-Za-z0-9_])(?:' + alt + rb')(?![A-Za-z0-9_])', re.I)
 
 
 def blob_id(data):
@@ -455,6 +561,9 @@ def main():
     ap.add_argument('--fw-words')
     ap.add_argument('--allow-skip', action='store_true')
     ap.add_argument('--user', action='append', default=[])
+    ap.add_argument('--user-substring', action='store_true')
+    ap.add_argument('--git-tracked', action='store_true')
+    ap.add_argument('--no-git', action='store_true')
     ap.add_argument('--binary')
     ap.add_argument('--emit-hits')
     ap.add_argument('-v', action='store_true')
@@ -467,8 +576,26 @@ def main():
         print('not a directory:', root, file=sys.stderr)
         return 64
     R = Report(a.v)
-    files = walk(root)
-    print('tree: %d files (%d symlinks)' % (len(files), sum(1 for _, p in files if os.path.islink(p))))
+    # a checkout check only when asked for (--git-tracked) and never on an archive (--no-git); by default every file counts
+    checkout = a.git_tracked and not a.no_git
+    files, other, why = git_tracked(root) if checkout else (None, None, None)
+    gt = files
+    if files is not None:
+        print('git checkout (--git-tracked): %d tracked files are checked; .git and %d untracked or ignored file(s) (build output, '
+              'cloned subprojects, caches) are left out.' % (len(files), other))
+    else:
+        if why:
+            R.line('INFO', '--git-tracked: the directory holds .git, but its tracked files could not be listed: %s. Every file is '
+                   'checked, so .git, build output and untracked files count in (c), (e) and (i).' % why)
+        elif checkout:
+            R.line('INFO', '--git-tracked: the directory holds no .git; every file is checked.')
+        files = walk(root)
+    links = [r for r, p in files if os.path.islink(p)]
+    dirlinks = [r for r, p in files if os.path.islink(p) and os.path.isdir(p)]
+    print('tree: %d files (%d symlinks, %d of them to directories)' % (len(files), len(links), len(dirlinks)))
+    if dirlinks:
+        R.line('INFO', 'symlinks to directories (their targets are checked like those of the other symlinks; the '
+               'directories they point to are not entered): %s' % ', '.join(dirlinks[:8]) + (' ...' if len(dirlinks) > 8 else ''))
     relset = {r for r, _ in files}
 
     # users to look for
@@ -476,11 +603,32 @@ def main():
     for n in (os.environ.get('USER'), os.environ.get('LOGNAME'), getpass.getuser()):
         if n:
             names.add(n)
-    home = os.path.expanduser('~')
+    home = os.path.expanduser('~').rstrip('/')
+    homeb = home.encode() if home else None   # an empty home, or "/", is not searched: it would match every path
+    if not homeb:
+        R.line('INFO', 'the home directory is empty or "/": it is not searched (the user-folder prefix and the user names are)')
     short = sorted(n for n in names if len(n) < 4)
     names = sorted(n for n in names if len(n) >= 4)
     if short:
         R.line('INFO', 'user names shorter than 4 characters are not searched (too many false hits): %d' % len(short))
+    # a release check (an archive, or a directory without --git-tracked) is the publication check: it counts the user name
+    # anywhere. Only a checkout check (--git-tracked) uses the path-component and name@ rule, unless --user-substring is given
+    substring = a.user_substring or not checkout
+    urx = user_regex(names, substring)
+    # name@ (an e-mail address that holds the user name): fails in a release check in every file, stock or not
+    erx = re.compile(rb'(?:' + b'|'.join(re.escape(n.encode()) for n in names) + rb')@', re.I) if names and not checkout else None
+    wrx = None if substring else user_word_regex(names)
+    read_each = 'hits on ordinary words are expected; read each: a real leak is a path, an e-mail or a sign-off'
+    if not checkout:
+        how = ('anywhere in the text, case-insensitive (a release check: an archive, or a directory without --git-tracked): '
+               + read_each)
+    elif a.user_substring:
+        how = 'anywhere in the text (--user-substring, in a checkout check): ' + read_each
+    else:
+        how = ('as path components (after / or \\) and as name@ (e-mail), the rule of a checkout check (--git-tracked); '
+               'whole-word matches in our text files are shown below (b) and not counted. Before you publish, check the '
+               'archive (a release check): it counts the name anywhere, and ' + read_each)
+    R.line('INFO', 'user names are searched ' + how)
 
     # manifests
     mf = [r for r in read_list(os.path.join(root, OURS_LIST)) if len(r) >= 4]
@@ -533,7 +681,7 @@ def main():
                  len(stock), len(bydir), len(file_rows), len(notice), len(ours)))
 
     # one pass over all files: (a), (b), (c)
-    a_hits, b_hits, a_allowed, a_chance = [], [], 0, []
+    a_hits, b_hits, a_allowed, a_chance, b_stock, b_word = [], [], 0, [], [], []
     c_bad, big_info, nonstock_text = [], [], 0
     for rel, ab in files:
         if EXCL_RE.findall(rel.encode('utf-8', 'replace')):
@@ -542,7 +690,7 @@ def main():
             c_bad.append('%s (a prebuilt firmware blob that the export leaves out: %s)' % (rel, OMIT_LIST))
         if os.path.islink(ab):
             tgt = os.readlink(ab).encode('utf-8', 'replace')
-            if USERS in tgt or home.encode() in tgt or any(n.encode().lower() in tgt.lower() for n in names):
+            if USERS in tgt or (homeb and homeb in tgt) or (urx and urx.search(tgt)):
                 b_hits.append('%s (symlink target)' % rel)
             continue
         try:
@@ -567,12 +715,24 @@ def main():
             a_chance.append('%s (%d chance match(es) inside a stock binary)' % (rel, k))
         elif k:
             a_hits.append('%s (%d in the content)' % (rel, k))
-        # (b)
-        k = data.count(USERS) + (data.count(home.encode()) if home not in ('', '/') else 0)
-        for n in names:
-            k += len(re.findall(re.escape(n.encode()), data, re.I))
-        if k:
+        # (b): a home path, the user-folder prefix and (release check) name@ fail in any file. A file that is byte for byte QEMU's
+        # or the project's (checked by (i)) holds no text of the person who built the tree: in a release check a bare user name
+        # there (an ordinary word) is reported as INFO; a checkout check reports every match there as INFO (for example root's
+        # home directory in QEMU's own examples, when the user is root)
+        hard = data.count(USERS) + (data.count(homeb) if homeb else 0) + (len(erx.findall(data)) if erx else 0)
+        k = hard + (len(urx.findall(data)) if urx else 0)
+        theirs = is_stock or file_rows.get(rel) == (blob.get(rel) or blob_id(data))
+        if k and theirs and (checkout or not hard):
+            b_stock.append('%s (%d)' % (rel, k))
+        elif k and theirs:
+            b_hits.append('%s (%d; %d of them a home path, the user-folder prefix or name@, which fail in any file, also in one '
+                          'that is byte for byte QEMU or the project)' % (rel, k, hard))
+        elif k:
             b_hits.append('%s (%d)' % (rel, k))
+        elif wrx and not theirs and not isbin:
+            w = len(wrx.findall(data))
+            if w:
+                b_word.append('%s (%d)' % (rel, w))
         # (c)
         if rel in images:
             meta = png_meta_chunks(data)
@@ -621,6 +781,15 @@ def main():
     for x in a_chance:
         R.line('INFO', '     (a) ' + x)
     R.result('b', 'no home path or user name (%d name(s) searched, plus the home directory and the Mac user-folder prefix)' % len(names), len(b_hits), b_hits)
+    if b_stock:
+        lim = len(b_stock) if a.v else 8
+        R.line('INFO', '     (b) %d file(s) with %s that are byte for byte QEMU or the project (not ours, so not counted): %s' % (
+            len(b_stock), 'matches' if checkout else 'bare user-name matches only (no home path, user-folder prefix or name@)',
+            ', '.join(b_stock[:lim]) + (' ...' if len(b_stock) > lim else '')))
+    if b_word:
+        lim = len(b_word) if a.v else 8
+        R.line('INFO', '     (b) a user name as a whole word in %d of our text file(s) (not counted: it may be an ordinary word; '
+               'read them, or run with --user-substring): %s' % (len(b_word), ', '.join(b_word[:lim]) + (' ...' if len(b_word) > lim else '')))
     R.result('c', 'no firmware/NAND/snapshot/dump/frame files, no unexplained binary, no file over 1 MiB that is not stock, no pc-bios blob',
              len(c_bad), c_bad,
              '0 hits (%d known stock binaries; %d documentation screenshots from %s; %d non-stock text files read as UTF-8; %d omitted blobs named in %s, none present)' % (
@@ -651,7 +820,10 @@ def main():
 
     # (e)
     e_bad = []
-    alldirs = [os.path.relpath(d, root) for d, _, _ in os.walk(root)]   # also empty directories
+    if gt is not None:   # a git checkout: the directories of the tracked files (.git and untracked files are left out, above)
+        alldirs = sorted({os.path.dirname(r) for r, _ in files} - {''})
+    else:
+        alldirs = [os.path.relpath(d, root) for d, _, _ in os.walk(root)]   # also empty directories
     for rel in [r for r, _ in files] + [d for d in alldirs if d != '.']:
         parts = rel.split('/')
         if '.git' in parts or parts[0] in ('build', '.cache') or '.cache' in parts or '__pycache__' in parts or parts[-1] in ('.DS_Store',) or rel.endswith('.pyc'):
@@ -761,9 +933,11 @@ def main():
     if a.binary:
         data = open(a.binary, 'rb').read()
         k = len(EXCL_RE.findall(data))
-        hp = data.count(USERS) + (data.count(home.encode()) if home not in ('', '/') else 0)
-        un = sum(len(re.findall(re.escape(n.encode()), data, re.I)) for n in names)
-        det = ['excluded names %d, home path %d, user name %d' % (k, hp, un)] if k + hp + un else []
+        hp = data.count(USERS) + (data.count(homeb) if homeb else 0)
+        brx = user_regex(names, substring, email=False)   # the rule of (b): anywhere in a release check
+        un = len(brx.findall(data)) if brx else 0
+        det = ['excluded names %d, home path %d, user name %d (%s)' % (k, hp, un, 'anywhere' if substring else 'as a path component')
+               ] if k + hp + un else []
         stabs = macho_unfinished(a.binary)
         if stabs:
             det.append('not a finished binary: %d debug-map symbol entries are still in it (they hold absolute build paths); run scripts/finish-binary.sh' % stabs)
@@ -774,9 +948,18 @@ def main():
                     det.append('code signature does not verify (%s); run scripts/finish-binary.sh' % (r.stderr.strip().splitlines() or ['no message'])[0])
             except (OSError, subprocess.SubprocessError) as e:
                 R.line('INFO', '     (h) codesign could not be run: %s' % e)
-        R.result('h', 'finished binary %s: excluded names, home paths, user name, debug map, signature' % os.path.basename(a.binary),
+        R.result('h', 'finished binary %s: excluded names, home paths, user name (%s), debug map, signature' % (
+                 os.path.basename(a.binary), 'anywhere' if substring else 'as a path component'),
                  len(det), det, '0 hits' + ('' if stabs is not None else ' (not a Mach-O file: the debug-map and signature tests were skipped)'))
     print('\nSUMMARY: %d check(s) failed' % R.failed)
+    if checkout:
+        if gt is not None:
+            print('This was a checkout check (--git-tracked: the tracked files of a git clone), not a release check. The release is the '
+                  'archive of scripts/export-release.sh: check that archive.')
+        else:
+            print('This was a checkout check (--git-tracked): git did not list this tree, so every file was read, but the relaxed '
+                  'user-name rule was used: this was a checkout check, not a release check. The release is the archive of '
+                  'scripts/export-release.sh: check that archive.')
     if R.skipped:
         print('INCOMPLETE: %d scan(s) were skipped (%s)%s' % (len(R.skipped), '; '.join(R.skipped),
               ': allowed by --allow-skip' if a.allow_skip else ': give --prov-scan and --fw-words, or --allow-skip'))

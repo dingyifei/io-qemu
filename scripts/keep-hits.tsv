@@ -159,9 +159,9 @@ hw/arm/max17335.c	mx_send	16	register-level model
 hw/arm/miband_gpu.c	gpu_paint_state_supported	40	GPU/format table
 hw/arm/miband_gpu.c	gpu_path_parse/count	1	GPU/format table
 hw/arm/miband_gpu.c	gpu_source_color_tap	10	GPU/format table
-hw/arm/miband_gpu.c	gpu_source_content_supported	37	GPU/format table
+hw/arm/miband_gpu.c	gpu_source_content_supported	42	GPU/format table
 hw/arm/miband_gpu.c	gpu_source_layout	116	GPU/format table
-hw/arm/miband_gpu.c	gpu_source_sample	42	GPU/format table
+hw/arm/miband_gpu.c	gpu_source_sample	63	GPU/format table
 hw/arm/miband_gpu.c	ours_straight_apply	12	GPU/format table
 hw/arm/miband_gpu.c	ours_straight_kind	10	GPU/format table
 hw/arm/ots_imu.c	L2-25	24	register-level model

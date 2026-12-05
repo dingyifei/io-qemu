@@ -125,9 +125,11 @@ Each item is a property of this emulator and not of real hardware. They are numb
 
 ## Machine switches a scenario can run with
 
-The switches of the README sections "Chip reset, second boot image, extra DMA instance, NOR remap" and "GPU detectors" are
-harness assumptions too.
-Each is off unless set; with all of them unset nothing below happens. Neither the scenario engine nor the frame counter has a
+The switches of the README sections "Chip reset, second boot image, extra DMA instance, NOR remap", "GPU detectors" and
+"GPU source origin" are harness assumptions too.
+Each is off unless set, except the GPU source origin (the last entry, README section "GPU source origin"): it is a model
+change and is on unless `OURS_GPU_SRC_ORIGIN=0`. With the other switches unset and `OURS_GPU_SRC_ORIGIN=0`, nothing below
+happens. Neither the scenario engine nor the frame counter has a
 reset hook, so the virtual clock, the frame numbers and the steps of a scenario carry on through a reset that `OURS_CHIP_RESET`
 keeps; a `time` trigger keeps counting from the start of the run.
 
@@ -184,6 +186,11 @@ keeps; a `time` trigger keeps counting from the start of the run.
   or ways gets `inval-drop` flags for lines real hardware would have kept; the model does not know which alias the CPU wrote
   through, so a CPU or DMA write through another alias of the window looks like a write to the cacheable one. Which
   alias is cacheable on real hardware is your choice of window, not something this emulator knows.
+- **GPU source origin (`OURS_GPU_SRC_ORIGIN`, on unless set to 0).** State 0xa2d is read as the texel origin of the
+  0xa2f-sized source rectangle inside the image at 0xa29, as the open VGLite driver uses it. Two parts are inferred, not
+  documented: the origin is added in texel space (so an odd x origin of a 4-bit format keeps its nibble), and the edge of
+  the source (border colour, PAD clamp, filter taps) is the rectangle's edge, not the image's. `OURS_GPU_SRC_ORIGIN=0`
+  restores the old model, which ignores 0xa2d.
 
 `OURS_NAND_TRACE=3` is a diagnostic, not an assumption: it adds the controller's plain configuration registers to the NAND
 trace.

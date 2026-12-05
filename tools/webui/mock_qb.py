@@ -131,7 +131,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--frames", required=True, help="NEW synthetic fixture directory")
-    parser.add_argument("--legacy", action="store_true", help="reject planned knob step setter")
+    parser.add_argument("--legacy", action="store_true", help="reject the knob step setter, as an older emulator binary does")
     parser.add_argument("--step", type=int, choices=range(1, 2048), default=400, metavar="1..2047")
     parser.add_argument("--stopped", action="store_true")
     parser.add_argument("--no-knob", action="store_true")

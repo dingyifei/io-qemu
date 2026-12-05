@@ -20,9 +20,14 @@ LICENSE and docs/about/license.rst). COPYING, COPYING.LIB, LICENSE and
 docs/about/license.rst are unchanged from QEMU 8.2.10. Every QEMU file that this
 tree does not list below as changed is byte for byte the QEMU 8.2.10 file,
 except that the prebuilt firmware blobs of QEMU and the sources of its ROMs are
-omitted (next paragraph). scripts/release-blobs.list holds, per directory, a hash
-over the names and git blob ids of those unchanged files, and
-scripts/check-release.sh checks it.
+omitted (next paragraph), and that .github/workflows/lockdown.yml, QEMU's GitHub
+workflow that closes every pull request sent to its read-only mirror, is removed
+from this tree. scripts/release-blobs.list holds, per directory, a hash over the
+names and git blob ids of those unchanged files, and scripts/check-release.sh
+checks it. python/scripts/mkvenv.py carries the backport of upstream QEMU commit
+6ad034e71232 ("mkvenv: Support pip 25.2"), so that configure runs with pip 25.2
+and later; scripts/release-ours.list lists its lines as ours, but they are that
+upstream backport (adapted to 8.2), not new code of ours.
 
 Omitted: QEMU 8.2.10 ships prebuilt binary firmware for machines other than this
 one (the files of pc-bios/ that are binary: BIOS, option ROMs, OpenBIOS, U-Boot,
@@ -79,7 +84,7 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       them from project data when they integrate the project into QEMU. This tree
       holds exactly what the tools write, and we regenerated both to check it;
   B.  37 files of the project that also carry our edits. In 21 of them lines of the
-      project were changed or removed (111 lines in all; the count for each file
+      project were changed or removed (122 lines in all; the count for each file
       is in NOTICE-bes-qemu-files.txt and the numbers of the changed or removed
       project lines are in scripts/release-ours.list); in the other 16 files we
       only added lines. So the project's lines are NOT all unchanged in the files
@@ -107,8 +112,8 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       hw/arm/cst9217.c                       1
       hw/arm/gpio_button.c                   1
       hw/arm/guest_power.c                   1
-      hw/arm/miband_gpu.c                   28
-                                           total 111
+      hw/arm/miband_gpu.c                   39
+                                           total 122
 
   C.  26 QEMU files that the project's backport patches changed (they keep their
       QEMU licences; listed so that the origin is complete).

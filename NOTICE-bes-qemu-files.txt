@@ -176,7 +176,7 @@ hw/arm/bes_runtime_decode.inc
 hw/arm/best1503_package_config.h
 
 # B. The same project files with our edits (37 files; our edits are GPL-2.0-or-later and are listed in scripts/release-ours.list).
-#    In 21 of them lines of the project were changed or removed (111 lines in all); the other 16 only have lines added.
+#    In 21 of them lines of the project were changed or removed (122 lines in all); the other 16 only have lines added.
 #    This repository grants no licence for the project's lines, changed or not (see NOTICE section 3).
 #    columns: path <TAB> project lines changed or removed <TAB> lines of ours
 hw/arm/aw86225.c	1	2
@@ -214,7 +214,7 @@ hw/arm/cst9217.c	1	2
 hw/arm/gpio_button.c	1	112
 hw/arm/guest_power.c	1	2
 hw/arm/miband_display_bridge.c	0	3
-hw/arm/miband_gpu.c	28	469
+hw/arm/miband_gpu.c	39	549
 hw/arm/miband_panel_device.c	0	3
 
 # C. QEMU files that the project's backport patches changed (26 files). They are QEMU files and keep their QEMU licences;

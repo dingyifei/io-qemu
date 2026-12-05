@@ -1,4 +1,5 @@
 #include "qemu/osdep.h"
+#include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
@@ -293,6 +294,29 @@ static uint8_t *gpu_psram_ptr(MiBandGpu *gpu, uint32_t address, size_t length)
     return gpu->psram + range.offset;
 }
 
+/*
+ * ours (source origin): state 0xa2d is the image unit's source rectangle origin, x in bits 0..15 and y in
+ * bits 16..31, in texels of the image whose base is 0xa29 (stride 0xa2b). 0xa2f is the size of that rectangle,
+ * not of the image, and the matrix 0xa18..0xa22 maps target pixels to rectangle-local coordinates. So texel
+ * (u, v) of the rectangle is image texel (x + u, y + v).
+ * Basis: the open VGLite driver (behaviour reference only, no code taken; github.com/nxp-mcuxpresso/gpu-vglite,
+ * MIT, commit 6d791df) sends the source rectangle origin in this state: vg_lite_blit_rect (VGLite/vg_lite.c:5927)
+ * and vg_lite_copy_image (:8758) send rect x | y << 16 next to 0xa29 = image base and 0xa2f = rect size, while
+ * vg_lite_blit, vg_lite_blit2 and vg_lite_draw_pattern send 0. The driver clamps the rectangle to the image
+ * and divides the interpolation steps by the rectangle size (VGLite/vg_lite_path.c:1043-1057), so the hardware
+ * has to add the origin to reach the image texel.
+ * Inferred, not documented: that the hardware adds the origin in texel space (so an odd x origin of a 4-bit
+ * format keeps its nibble), and that the edge (border colour, PAD clamp, bilinear taps) is the rectangle's
+ * edge, not the image's. Inside the rectangle both readings agree. Default on; OURS_GPU_SRC_ORIGIN=0 restores
+ * the old model (0xa2d ignored).
+ */
+static bool gpu_source_origin_off;
+
+static inline uint32_t gpu_source_origin(const MiBandGpu *gpu)
+{
+    return gpu_source_origin_off ? 0 : gpu->states[0xa2d];
+}
+
 /* Capture the gradient at the draw, before its source can be reused.
  * This only runs when the existing aggressive dump is enabled. */
 static void gpu_dump_gradient_source(MiBandGpu *gpu, const uint8_t *path_data,
@@ -323,7 +347,8 @@ static void gpu_dump_gradient_source(MiBandGpu *gpu, const uint8_t *path_data,
     source_width = gpu->states[0xa2f] & 0xffff;
     source_height = gpu->states[0xa2f] >> 16;
     source_stride = gpu->states[0xa2b];
-    source_bytes = (uint64_t)source_stride * source_height;
+    /* ours (source origin): the draw reads rows up to 0xa2d origin y + height; dump them all */
+    source_bytes = (uint64_t)source_stride * ((gpu_source_origin(gpu) >> 16) + source_height);
     source = source_bytes && source_bytes <= 16u * 1024u * 1024u ?
              gpu_psram_ptr(gpu, gpu->states[0xa29], source_bytes) : NULL;
     if (!source || !source_width || !source_height ||
@@ -387,6 +412,8 @@ static void gpu_dump_gradient_source(MiBandGpu *gpu, const uint8_t *path_data,
         gpu->states[0xa10], gpu->states[0xa11], target_width, target_height,
         target_stride, target_bytes, target != NULL,
         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    /* ours (source origin): the origin this draw applies (0 with OURS_GPU_SRC_ORIGIN=0) */
+    g_string_append_printf(metadata, "source_origin=%#x\n", gpu_source_origin(gpu));
     for (i = 0xa00; i <= 0xa3a; i++) {
         g_string_append_printf(metadata, "state_%03x=%08x\n", i,
                                gpu->states[i]);
@@ -488,7 +515,8 @@ static void gpu_dump_draw_inputs(MiBandGpu *gpu, const uint8_t *data,
          gpu->states[0xa10] == 0x10a) && ts % 4 == 0) {
         ts = ts / 4 * 3;
     }
-    source_bytes = (size_t)ss * sh;
+    /* ours (source origin): the draw reads rows up to 0xa2d origin y + height; dump them all */
+    source_bytes = (size_t)ss * ((gpu_source_origin(gpu) >> 16) + sh);
     target_bytes = (size_t)ts * th;
     source = textured && source_bytes && source_bytes <= 16u * 1024u * 1024u ?
              gpu_psram_ptr(gpu, gpu->states[0xa29], source_bytes) : NULL;
@@ -535,6 +563,11 @@ static void gpu_dump_draw_inputs(MiBandGpu *gpu, const uint8_t *data,
         gpu->states[0xa10], gpu->states[0xa11], tw, th, ts,
         target != NULL, target_bytes, length,
         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), ok);
+    /* ours (source origin): the origin this draw applies (0 with OURS_GPU_SRC_ORIGIN=0), last on the line */
+    if (meta->len && meta->str[meta->len - 1] == '\n') {
+        g_string_truncate(meta, meta->len - 1);
+    }
+    g_string_append_printf(meta, " source_origin=%#x\n", textured ? gpu_source_origin(gpu) : 0);
     path = g_build_filename(directory, "metadata.txt", NULL);
     g_file_set_contents(path, meta->str, meta->len, NULL);
     qemu_log_mask(LOG_UNIMP, "GPU DRAW input snapshot %s %s", directory, meta->str);
@@ -680,7 +713,8 @@ static bool gpu_source_layout(MiBandGpu *gpu, uint32_t format,
 }
 
 static bool gpu_source_content_supported(MiBandGpu *gpu, const uint8_t *source,
-                                          uint32_t width, GpuSourceKind kind)
+                                          uint32_t stride, uint32_t width,
+                                          GpuSourceKind kind)
 {
     static const unsigned affine_states[] = {
         0xa18, 0xa19, 0xa1c, 0xa1d, 0xa20, 0xa21,
@@ -698,6 +732,10 @@ static bool gpu_source_content_supported(MiBandGpu *gpu, const uint8_t *source,
         }
     }
     if (kind == GPU_SOURCE_BGRA8888_LINEAR_PAD) {
+        /* ours (source origin): the row the PAD ramp samples starts at the 0xa2d origin */
+        uint32_t origin = gpu_source_origin(gpu);
+
+        source += (size_t)(origin >> 16) * stride + (size_t)(origin & 0xffff) * 4;
         for (i = 0; i < width; i++) {
             if (source[(size_t)i * 4 + 3] != 255) {
                 return false;
@@ -730,6 +768,13 @@ static uint32_t gpu_source_sample(MiBandGpu *gpu, const uint8_t *src,
                                   uint32_t stride, int x, int y,
                                   GpuSourceKind kind)
 {
+    /* ours (source origin): x, y are rectangle-local (callers bound them by 0xa2f); add the 0xa2d origin in
+     * texel space, so every filter, the nibble of INDEX4 and every source format see the same image texel.
+     * This stays before the GPU detector hook, so the detectors see the image texel actually read. */
+    uint32_t origin = gpu_source_origin(gpu);
+
+    x += origin & 0xffff;
+    y += origin >> 16;
     if (unlikely(miband_gpu_det_active)) {
         /* ours (GPU detectors): the bytes this texel read touches */
         unsigned b = kind == GPU_SOURCE_A8_LINEAR || kind == GPU_SOURCE_A8_POINT ? 1 :
@@ -1699,16 +1744,21 @@ static bool gpu_draw_path(MiBandGpu *gpu, const uint8_t *data, size_t length)
     if (pattern) {
         uint32_t source_format = gpu->states[0xa25];
         uint32_t source_size = gpu->states[0xa2f];
+        /* ours (source origin): the 0xa2d origin moves the 0xa2f rectangle inside the image, so the stride
+         * must hold origin x + width texels and the read covers origin y + height rows */
+        uint32_t origin = gpu_source_origin(gpu);
+        uint32_t source_rows;
 
         gpu_dump_gradient_source(gpu, data, length);
         source_width = source_size & 0xffffu;
         source_height = source_size >> 16;
+        source_rows = (origin >> 16) + source_height;
         if (!gpu_source_layout(gpu, source_format, gpu->states[0xa2b],
-                               source_width, source_height,
+                               (origin & 0xffff) + source_width, source_height,
                                &source_stride, &source_kind) ||
             !source_width || !source_height ||
             source_width > 4096 || source_height > 4096 ||
-            (uint64_t)source_stride * source_height > 16u * 1024u * 1024u) {
+            (uint64_t)source_stride * source_rows > 16u * 1024u * 1024u) {
             if (gpu_path_diag_enabled()) {
                 qemu_log_mask(LOG_UNIMP,
                               "miband GPU pattern path reject source: "
@@ -1721,19 +1771,19 @@ static bool gpu_draw_path(MiBandGpu *gpu, const uint8_t *data, size_t length)
             return false;
         }
         source = gpu_psram_ptr(gpu, gpu->states[0xa29],
-                               (size_t)source_stride * source_height);
+                               (size_t)source_stride * source_rows);
         if (!source) {
             if (gpu_path_diag_enabled()) {
                 qemu_log_mask(LOG_UNIMP,
                               "miband GPU pattern path reject address: "
                               "source=%08x bytes=%zu\n", gpu->states[0xa29],
-                              (size_t)source_stride * source_height);
+                              (size_t)source_stride * source_rows);
                 gpu_path_diag_count++;
             }
             return false;
         }
-        if (!gpu_source_content_supported(gpu, source, source_width,
-                                           source_kind)) {
+        if (!gpu_source_content_supported(gpu, source, source_stride,
+                                           source_width, source_kind)) {
             if (gpu_path_diag_enabled()) {
                 qemu_log_mask(LOG_UNIMP,
                               "miband GPU pattern path reject gradient: "
@@ -1989,6 +2039,9 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
     uint32_t tw = target_size & 0xffff, th = target_size >> 16;
     uint32_t sw = source_size & 0xffff, sh = source_size >> 16;
     uint32_t ts = gpu->states[0xa12], ss = gpu->states[0xa2b];
+    /* ours (source origin): the 0xa2f rectangle sits at the 0xa2d origin inside the image at 0xa29 */
+    uint32_t origin = gpu_source_origin(gpu);
+    uint32_t ox = origin & 0xffff, oy = origin >> 16;
     uint32_t target_format = gpu->states[0xa10];
     uint32_t source_format = gpu->states[0xa25];
     GpuSourceKind source_kind;
@@ -2061,7 +2114,7 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
     {
         /* Audit: record which of the four predicates failed (bit0 target layout, bit1 source layout, bit2 paint state, bit3 size), all evaluated. */
         bool t_ok = miband_gpu_target_layout(target_format, ts, right, &target_stride);
-        bool s_ok = gpu_source_layout(gpu, source_format, ss, sw, sh, &source_stride, &source_kind);
+        bool s_ok = gpu_source_layout(gpu, source_format, ss, ox + sw, sh, &source_stride, &source_kind);
         bool p_ok = gpu_paint_state_supported(gpu, true);
         bool z_ok = tw && th && sw && sh && tw <= 1024 && th <= 1024 && sw <= 1024 && sh <= 1024;
 
@@ -2083,7 +2136,7 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
     target = gpu_target_ptr(gpu, gpu->states[0xa11],
                             (size_t)target_stride * th);
     source = gpu_psram_ptr(gpu, gpu->states[0xa29],
-                           (size_t)source_stride * sh);
+                           (size_t)source_stride * (oy + sh));
     if (!target || !source) {
         if (gpu->acknowledged < 32) qemu_log_mask(LOG_UNIMP,
                       "miband GPU INDEX8 rejected address: target=%08x "
@@ -2091,7 +2144,7 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
                       gpu->states[0xa29]);
         return gpu_blit_why_set(4);
     }
-    if (!gpu_source_content_supported(gpu, source, sw, source_kind)) {
+    if (!gpu_source_content_supported(gpu, source, source_stride, sw, source_kind)) {
         if (gpu->acknowledged < 32) {
             qemu_log_mask(LOG_UNIMP,
                           "miband GPU rectangle reject gradient: "
@@ -2242,6 +2295,10 @@ static bool gpu_draw_verified(MiBandGpu *gpu, const uint8_t *data,
     gpu->path_rendered = path_rendered;
     fast_ok = gpu_draw(gpu, data, length, rectangle);
     draws++;
+    /* ours: one line once the first draw has been compared, so that a clean run tells "verify ran" from "verify never ran" */
+    if (draws == 1) {
+        qemu_log("miband GPU verify on: draw 1 compared\n");
+    }
     if (fast_ok != reference_ok || memcmp(target, expected, bytes)) {
         size_t offset = 0;
 
@@ -2472,7 +2529,8 @@ static void ours_fade_note(MiBandGpu *gpu)
         uint32_t format = gpu->states[0xa10], width = gpu->states[0xa13] & 0xffff, height = gpu->states[0xa13] >> 16;
         uint32_t stride = gpu->states[0xa12];
         uint32_t ss = gpu->states[0xa2b], sh = gpu->states[0xa2f] >> 16;
-        size_t bytes, sbytes = (size_t)ss * sh;
+        /* ours (source origin): include the rows above the 0xa2d origin y that the draw reads */
+        size_t bytes, sbytes = (size_t)ss * ((gpu_source_origin(gpu) >> 16) + sh);
         const uint8_t *target, *src;
 
         if (!miband_gpu_target_layout(format, gpu->states[0xa12], width, &stride)) {
@@ -2811,6 +2869,17 @@ void miband_gpu_init(MiBandGpu *gpu, uint8_t *psram, uint32_t psram_size,
                      uint8_t *ram, uint32_t ram_size,
                      bool ack_no_render, bool render_index8)
 {
+    const char *origin = g_getenv("OURS_GPU_SRC_ORIGIN");
+    bool origin_off = origin && !strcmp(origin, "0");
+    bool origin_on = !origin || !*origin || !strcmp(origin, "1");
+
+    /* ours (source origin): read once on the main thread, before any draw or replay worker */
+    if (!origin_off && !origin_on) {
+        error_report("OURS_GPU_SRC_ORIGIN must be 0 (ignore state 0xa2d, the old model) or 1/unset/empty "
+                     "(default: 0xa2d is the source origin), got '%s'", origin);
+        exit(1);
+    }
+    gpu_source_origin_off = origin_off;
     memset(gpu, 0, sizeof(*gpu));
     gpu->base = GPU_BASE;
     gpu->chip_id = 0x265;

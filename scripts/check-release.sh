@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Check a release archive (.tar.gz made by scripts/export-release.sh) or an exported directory.
-# usage: scripts/check-release.sh <archive-or-dir> [options of check-release.py, e.g. --prov-scan FILE --fw-strings FILE --binary FILE -v]
-# An archive is unpacked into a new temporary directory (and removed afterwards); nothing is built or run.
+# usage: scripts/check-release.sh <archive-or-dir> [options of check-release.py, e.g. --prov-scan FILE --binary FILE --git-tracked -v]
+# An archive is unpacked into a new temporary directory (removed afterwards) and every file of it is checked (--no-git: a .git in
+# it fails (e), git is never run on it). A directory is checked whole too. Both are a release check, the one to run before you publish:
+# it counts the user name anywhere. With --git-tracked a git clone is checked as its tracked files, with the user name as a path
+# component or name@ (git runs with core.fsmonitor and hooks off), and the run says it was a checkout check. Nothing is built.
 # Exit status: 0 all checks passed and none skipped (or --allow-skip), 1 a check failed, 2 INCOMPLETE (a scan that needs --prov-scan or
 # --fw-words was skipped and --allow-skip is not given), 64 usage error. See scripts/check-release.py for the list of checks.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ $# -ge 1 ] || { sed -n '3,8p' "$0" >&2; exit 64; }
+[ $# -ge 1 ] || { sed -n '3,10p' "$0" >&2; exit 64; }
 target=$1; shift
 tmp=
 cleanup() { [ -n "$tmp" ] && rm -rf "$tmp"; return 0; }
@@ -32,6 +35,8 @@ elif [ -f "$target" ]; then
 else
   echo "not a file or directory: $target" >&2; exit 64
 fi
+nogit=()
+[ -n "$tmp" ] && nogit=(--no-git)
 rc=0
-python3 -I -B "$here/check-release.py" "$root" "$@" || rc=$?
+python3 -I -B "$here/check-release.py" "$root" ${nogit[@]+"${nogit[@]}"} "$@" || rc=$?
 exit $rc

@@ -29,7 +29,7 @@ def startup_socket(path):
         raise ValueError("socket basename too long")
     return p.name
 
-# Part B adapter for a PLANNED setter; no claim that emulator Part A has landed.
+# The knob step setter (`knob step N`, answered `ok step=N`) of the emulator's input socket.
 def validate_counts(counts):
     if type(counts) is not int or not 1 <= counts <= 2047:
         raise ValueError("counts must be an integer from 1 to 2047")

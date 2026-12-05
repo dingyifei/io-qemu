@@ -39,7 +39,7 @@ then change working directory **once at startup, before threads**, to the socket
 They connect/bind by short basename, supporting long absolute directory paths on macOS
 without per-request process-global chdir races. A socket basename above 100 bytes is refused.
 
-The mock defaults to the **planned** setter behavior. To exercise an older binary's
+The mock defaults to the `knob step N` setter of the emulator. To exercise an older binary's
 fixed-step compatibility, add `--legacy --step 100` to the mock command, using another
 new socket/frame-directory pair. This never selects or discovers a real emulator.
 
@@ -55,7 +55,7 @@ counts per full turn is an assumption that depends on the knob hardware, not a
 calibration. Neither this display nor the mock tests are device proof.
 
 The only new setting endpoint is same-origin JSON `POST /api/step {"counts":N}`.
-It sends the **planned** `knob step N`, expecting exactly `ok step=N`. The
+It sends the emulator's `knob step N`, expecting exactly `ok step=N`. The
 acknowledgement is validated against the requested integer; it is never virtual time.
 On connection, hello's valid `knob_step` is read and the setter is sent if different
 from this browser's preference. A hello match avoids the setter but is displayed as
@@ -117,7 +117,7 @@ paths, and symlinks that resolve into the source directory.
   interpreter. Changing the protocol should not require changing browser command strings.
 - Browser actions are allowlisted: hello, time, knob ±1, crown press/long/down/up.
   Fold/unfold buttons are hidden (the emulator has no fold sensor model) **and rejected by the HTTP action endpoint**.
-  The only additional setting is planned knob step 1–2047 via /api/step.
+  The only additional setting is the knob step 1–2047 (`knob step N`) via /api/step.
   There is no arbitrary raw-line browser action, quit, process control, snapshot or replay.
 - One socket connection per command means a held press blocks only its own request.
   Threaded HTTP plus independent time/frame polls remain usable during a long press.
@@ -138,7 +138,7 @@ paths, and symlinks that resolve into the source directory.
   with PNG signature/trailer. Missing files are skipped independently per panel.
   It never chooses by mtime and never displays rows-window PNGs. It trusts the producer's
   completed-index publication contract; it does not implement a full PNG decoder.
-- `wait` is an **inputctl client command**, not a wire command: any waiting must poll
+- `wait` is not a wire command: any waiting must poll
   time; this UI sends no wait line.
 - This scaffold neither exercises nor validates emulator replay, timing, snapshots,
   guest boot or actual menu drawing.
