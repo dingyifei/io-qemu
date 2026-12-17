@@ -61,13 +61,16 @@ static bool best1700_dma_runnable(Best1700Dma *s, unsigned index)
      * backpressure and burst timing are not implemented. */
     bool flow_ok = flow == 0 || flow == 1;
 
+    /* ours (HARNESS): a channel that is off is never asked for, a clocked source sets its timer by the question. */
+    if (!(s->config & DMA_ENABLE) || !clock_ready || !(config & DMA_ENABLE) || (config & DMA_HALT)) {
+        return false;
+    }
     if (flow == 2 && s->periph_ready) {
         /* ours (HARNESS): p2m only when the source peripheral has the whole block ready. */
         flow_ok = s->periph_ready(s->periph_opaque, s->channel[index].source,
                                   s->channel[index].control & DMA_COUNT_MASK);
     }
-    return (s->config & DMA_ENABLE) && clock_ready && (config & DMA_ENABLE) &&
-           !(config & DMA_HALT) && flow_ok;
+    return flow_ok;
 }
 
 static void best1700_dma_schedule(Best1700Dma *s)
@@ -366,6 +369,11 @@ void best1700_dma_connect_periph_ready(Best1700Dma *s, void *opaque, Best1700Dma
 {
     s->periph_opaque = opaque;
     s->periph_ready = cb;
+}
+
+void best1700_dma_kick(Best1700Dma *s)
+{
+    best1700_dma_schedule(s);
 }
 
 void best1700_dma_connect_terminal(Best1700Dma *s, void *opaque,

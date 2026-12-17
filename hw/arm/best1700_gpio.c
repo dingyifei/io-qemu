@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 #include "hw/irq.h"
 #include "best1700_gpio.h"
 #include "ours_live.h"
@@ -91,6 +92,38 @@ void best1700_gpio_set_input(Best1700GpioState *s, unsigned pin, bool high)
     ours_scn_gpio_in(s, pin, high);        /* scenario trigger */
 }
 
+/* HARNESS (default off): OURS_GPIO_HOLD=<pin>:<0|1> drives one pin of this controller from outside for the whole run,
+ * resets included (best1700_gpio_reset keeps driven levels). Use: pin 84 = the glasses' charger detect, 1 = nothing plugged in; undriven it
+ * reads 0 = plugged in. Every guest read of the pin's level register is the proof of what the guest saw: one line per 2 virtual s at most. */
+static const Best1700GpioState *hold_ctl;
+static unsigned hold_pin;
+void best1700_gpio_hold_from_env(Best1700GpioState *s)
+{
+    const char *e = getenv("OURS_GPIO_HOLD");
+    unsigned pin, level; char rest;
+
+    if (!e || !*e) { return; }
+    if (sscanf(e, "%u:%u%c", &pin, &level, &rest) != 2 || pin >= BEST1700_GPIO_PINS || level > 1) {
+        fprintf(stderr, "ours-gpio: OURS_GPIO_HOLD=%s: expected <pin>:<0|1>\n", e);
+        exit(1);
+    }
+    hold_ctl = s; hold_pin = pin;
+    best1700_gpio_set_input(s, pin, level);
+    fprintf(stderr, "ours-gpio: pin %u held at %u for the whole run\n", pin, level);
+}
+static uint32_t gpio_hold_log(const Best1700GpioState *s, unsigned bank, uint32_t value)
+{
+    static int64_t last = -1; static int seen = -1;
+    if (s == hold_ctl && bank == hold_pin / 32) {
+        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL); int lv = (value >> (hold_pin % 32)) & 1;
+        if (last < 0 || now - last >= 2000 || lv != seen) {
+            fprintf(stderr, "ours-gpio: t=%" PRId64 "ms the guest read pin %u = %d\n", now, hold_pin, lv);
+            last = now; seen = lv;
+        }
+    }
+    return value;
+}
+
 static void best1700_gpio_input(void *opaque, int pin, int level)
 {
     best1700_gpio_set_input(opaque, pin, level != 0);
@@ -142,8 +175,8 @@ static uint64_t best1700_gpio_read(void *opaque, hwaddr offset, unsigned size)
     case 0x40: return best1700_gpio_raw(b) & ~b->mask;
     case 0x44: return best1700_gpio_raw(b);
     case 0x50:
-        return (best1700_gpio_input_levels(b) & ~b->direction) |
-               (b->output & b->direction);
+        return gpio_hold_log(region->controller, region->bank, (best1700_gpio_input_levels(b) & ~b->direction) |
+               (b->output & b->direction));
     case 0x60: return b->sync;
     case 0x80: case 0x84: return b->fall_enable;
     case 0x88: case 0x8c: return b->fall_mask;

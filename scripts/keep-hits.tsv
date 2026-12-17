@@ -5,9 +5,10 @@
 [KEEP]
 # path	kind	count	why
 README.md	firmware/product names	10	stock release number named in the documentation text (which release a check ran on); no firmware bytes
-README.md	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
+README.md	hex literals found in the firmware words	6	generic constants, and GPU format codes and the audio block base (hardware model) named in the documentation
 docs/fwprofile.md	hex literals found in the firmware words	1	standard Arm memory map (SRAM and peripheral region bases)
-hw/arm/best1700.c	hex literals found in the firmware words	16	firmware peripheral addresses and the 4 MiB size bound of OURS_AP_SAVE (a generic size); the address tables are in the OWNER-PUBLISHED list (board wiring); the offset of the non-cached flash alias in the NOR remap model (2 hits; the same published offset as docs/fwprofile.md)
+docs/scenarios.md	hex literals found in the firmware words	5	generic constants, and GPU format codes and the audio block base (hardware model) named in the documentation
+hw/arm/best1700.c	hex literals found in the firmware words	18	firmware peripheral addresses and the 4 MiB size bound of OURS_AP_SAVE (a generic size); the address tables are in the OWNER-PUBLISHED list (board wiring); the offset of the non-cached flash alias in the NOR remap model (2 hits; the same published offset as docs/fwprofile.md)
 hw/arm/best1700.c	string-match calls	1	our own option, protocol or environment words
 hw/arm/best1700_btc_baseband.c	hex literals found in the firmware words	2	generic constants (masks, sizes, round numbers, synthetic test values)
 hw/arm/best1700_flash.c	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
@@ -16,16 +17,17 @@ hw/arm/best1700_i2c.c	string-match calls	1	our own option, protocol or environme
 hw/arm/best1700_nor_fail.h	hex literals found in the firmware words	2	generic constants (masks, sizes, round numbers, synthetic test values)
 hw/arm/max17335.c	literals found in the firmware	2	generic trace text (the printf shape of our own register-access diagnostics; owner decision 2026-11-15: kept)
 hw/arm/miband_gpu.c	fw-window address	4	owner decision 2026-11-15: published (hardware model, listed only)
-hw/arm/miband_gpu.c	hex literals found in the firmware words	25	owner decision 2026-11-15: published (hardware model, listed only)
+hw/arm/miband_gpu.c	hex literals found in the firmware words	36	owner decision 2026-11-15: published (hardware model, listed only)
 hw/arm/ots_imu.c	string-match calls	2	our own option, protocol or environment words
 hw/arm/ots_knob.c	literals found in the firmware	3	generic trace text (the printf shape of our own register-access diagnostics; owner decision 2026-11-15: kept)
 hw/arm/ots_regdev.c	literals found in the firmware	2	generic trace text (the printf shape of our own register-access diagnostics; owner decision 2026-11-15: kept)
 hw/arm/ots_regdev.c	string-match calls	2	our own option, protocol or environment words
-hw/arm/ours_btc_air.c	comment text found in the firmware strings	2	OWNER-WAIVED (central, 2026-11-15)
+hw/arm/ours_btc_air.c	comment text found in the firmware strings	3	OWNER-WAIVED (central, 2026-11-15)
 hw/arm/ours_btc_air.c	fw-window address	2	OWNER-WAIVED (central, 2026-11-15)
 hw/arm/ours_btc_air.c	hex literals found in the firmware words	3	OWNER-WAIVED (central, 2026-11-15)
-hw/arm/ours_btc_air.c	literals found in the firmware	9	OWNER-WAIVED (central, 2026-11-15)
-hw/arm/ours_btc_air.c	string-match calls	1	OWNER-WAIVED (central, 2026-11-15)
+hw/arm/ours_btc_air.c	literals found in the firmware	14	OWNER-WAIVED (central, 2026-11-15)
+hw/arm/ours_btc_air.c	string-match calls	4	OWNER-WAIVED (central, 2026-11-15)
+hw/arm/ours_codec_mic.h	hex literals found in the firmware words	1	chip register of the audio block (hardware model; owner decisions 2026-11-15 and 2026-11-26)
 hw/arm/ours_fwprofile.c	literals found in the firmware	1	generic words (HTTP headers, our own JSON keys, error wording)
 hw/arm/ours_fwprofile.h	comment text found in the firmware strings	1	generic English wording (also found in the firmware strings by chance)
 hw/arm/ours_fwprofile_core.h	comment text found in the firmware strings	1	generic English wording (also found in the firmware strings by chance)
@@ -36,6 +38,9 @@ hw/arm/ours_input_sock.c	string-match calls	2	our own option, protocol or enviro
 hw/arm/ours_lcdc.c	hex literals found in the firmware words	7	owner decision 2026-11-15: published (hardware model, listed only)
 hw/arm/ours_nand.c	hex literals found in the firmware words	1	owner decision 2026-11-15: published (hardware model, listed only)
 hw/arm/ours_nand.h	hex literals found in the firmware words	2	owner decision 2026-11-15: published (hardware model, listed only)
+hw/arm/ours_ota_core.h	comment text found in the firmware strings	1	OWNER-WAIVED (central, 2026-11-15): the firmware package sender of the virtual central, and our own log and error text
+hw/arm/ours_ota_core.h	literals found in the firmware	8	OWNER-WAIVED (central, 2026-11-15): the firmware package sender of the virtual central, and our own log and error text
+hw/arm/ours_ota_core.h	string-match calls	1	OWNER-WAIVED (central, 2026-11-15): the firmware package sender of the virtual central, and our own log and error text
 hw/arm/ours_pmic77713.c	literals found in the firmware	2	generic trace text (the printf shape of our own register-access diagnostics; owner decision 2026-11-15: kept)
 hw/arm/ours_regstub.c	comment text found in the firmware strings	1	generic English wording (also found in the firmware strings by chance)
 hw/arm/ours_scn_core.h	literals found in the firmware	2	generic English wording (also found in the firmware strings by chance)
@@ -61,10 +66,23 @@ tests/image/fixtures.py	hex literals found in the firmware words	4	generic const
 tests/image/fixtures.py	literals found in the firmware	5	vendor OTA package schema names (interop; owner decision 2026-11-15: kept), and our own JSON keys
 tests/image/test_build.py	hex literals found in the firmware words	9	public standard constants (CRC-32, littlefs)
 tests/image/test_build.py	literals found in the firmware	7	generic words (HTTP headers, our own JSON keys, error wording)
+tests/ours-codec/codec_test.c	hex literals found in the firmware words	1	generic constants (masks, sizes, round numbers, synthetic test values)
+tests/ours-codec/codec_test.c	literals found in the firmware	1	generic English wording (also found in the firmware strings by chance)
 tests/ours/air_test.c	hex literals found in the firmware words	8	generic constants (masks, sizes, round numbers, synthetic test values)
+tests/ours/air_test.c	string-match calls	10	synthetic test value
 tests/ours/fwprofile_test.c	literals found in the firmware	1	generic English wording (also found in the firmware strings by chance)
 tests/ours/fwprofile_test.c	string-match calls	3	generic error wording
+tests/ours/gpu_formats_expect.py	hex literals found in the firmware words	1	GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)
+tests/ours/gpu_formats_test.c	fw-window address	4	GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)
+tests/ours/gpu_formats_test.c	hex literals found in the firmware words	71	GPU format codes, GPU state values and SoC windows (hardware model), float bit patterns, synthetic pens and colours of the host test
+tests/ours/gpu_replay.c	hex literals found in the firmware words	8	GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)
+tests/ours/gpu_replay.c	string-match calls	3	our own option, protocol or environment words
+tests/ours/gpu_replay_model.c	hex literals found in the firmware words	1	GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)
+tests/ours/gpu_test_host.h	string-match calls	2	our own option, protocol or environment words
 tests/ours/kat_test.c	string-match calls	1	plain diagnostic text of our own test (the FAIL message printed beside a memcmp)
+tests/ours/ota_test.c	literals found in the firmware	5	OWNER-WAIVED (central, 2026-11-15): the firmware package sender of the virtual central, and our own log and error text
+tests/ours/ota_test.c	string-match calls	7	synthetic test value
+tests/ours/run-gpu-formats-test.sh	hex literals found in the firmware words	9	GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)
 tests/ours/scn_test.c	fw-window address	1	synthetic test value
 tests/ours/scn_test.c	literals found in the firmware	3	generic words (HTTP headers, our own JSON keys, error wording)
 tests/ours/scn_test.c	string-match calls	3	our own scenario-file keywords
@@ -97,48 +115,49 @@ tools/webui/test_webui.py	literals found in the firmware	15	generic words (HTTP 
 # "func/var" (a static table inside a function), "*" (the whole file) or "L<first>-<last>" (a line range, kept as written: when
 # code above it moves, the range is updated through --open).
 # path	symbol	lines	kind
-hw/arm/best1700.c	L1077-1078	2	chip model (2026-11-26)
-hw/arm/best1700.c	L1107-1114	8	chip model (2026-11-26)
-hw/arm/best1700.c	L1226-1231	6	chip model (2026-11-26)
-hw/arm/best1700.c	L1282-1287	6	chip model (2026-11-26)
-hw/arm/best1700.c	L1338-1448	111	NAND controller model
-hw/arm/best1700.c	L179-182	4	NAND controller model
-hw/arm/best1700.c	L183-201	19	chip model (2026-11-26)
-hw/arm/best1700.c	L2806-2815	10	chip model (2026-11-26)
-hw/arm/best1700.c	L2818-2839	22	chip model (2026-11-26)
-hw/arm/best1700.c	L2841-2843	3	chip model (2026-11-26)
-hw/arm/best1700.c	L2845-2898	54	chip model (2026-11-26)
-hw/arm/best1700.c	L2900-2901	2	chip model (2026-11-26)
-hw/arm/best1700.c	L2902-2936	35	chip model (2026-11-26)
-hw/arm/best1700.c	L2957-2964	8	chip model (2026-11-26)
-hw/arm/best1700.c	L2966-2976	11	chip model (2026-11-26)
-hw/arm/best1700.c	L3098-3100	3	chip model (2026-11-26)
-hw/arm/best1700.c	L3104-3104	1	chip model (2026-11-26)
-hw/arm/best1700.c	L3109-3120	12	chip model (2026-11-26)
-hw/arm/best1700.c	L3154-3168	15	chip model (2026-11-26)
-hw/arm/best1700.c	L3170-3170	1	chip model (2026-11-26)
-hw/arm/best1700.c	L3176-3179	4	chip model (2026-11-26)
-hw/arm/best1700.c	L3181-3181	1	chip model (2026-11-26)
-hw/arm/best1700.c	L3183-3184	2	chip model (2026-11-26)
-hw/arm/best1700.c	L3186-3186	1	chip model (2026-11-26)
-hw/arm/best1700.c	L3302-3303	2	chip model (2026-11-26)
-hw/arm/best1700.c	L3311-3320	10	chip model (2026-11-26)
-hw/arm/best1700.c	L3342-3346	5	chip model (2026-11-26)
-hw/arm/best1700.c	L3418-3420	3	chip model (2026-11-26)
-hw/arm/best1700.c	L3982-4189	208	BLE controller exchange-memory model
-hw/arm/best1700.c	L4486-4500	15	board wiring
-hw/arm/best1700.c	L4993-4995	3	board wiring
-hw/arm/best1700.c	L5096-5098	3	NAND controller model
-hw/arm/best1700.c	L5199-5211	13	board wiring
-hw/arm/best1700.c	L5326-5405	80	board wiring
-hw/arm/best1700.c	L5406-5419	14	chip model (2026-11-26)
-hw/arm/best1700.c	L5421-5455	35	chip model (2026-11-26)
-hw/arm/best1700.c	ours_bth_gpdma_periph_ready	14	board wiring
+hw/arm/best1700.c	L1078-1079	2	chip model (2026-11-26)
+hw/arm/best1700.c	L1108-1115	8	chip model (2026-11-26)
+hw/arm/best1700.c	L1227-1232	6	chip model (2026-11-26)
+hw/arm/best1700.c	L1283-1288	6	chip model (2026-11-26)
+hw/arm/best1700.c	L1339-1449	111	NAND controller model
+hw/arm/best1700.c	L180-183	4	NAND controller model
+hw/arm/best1700.c	L184-202	19	chip model (2026-11-26)
+hw/arm/best1700.c	L2807-2816	10	chip model (2026-11-26)
+hw/arm/best1700.c	L2819-2840	22	chip model (2026-11-26)
+hw/arm/best1700.c	L2842-2844	3	chip model (2026-11-26)
+hw/arm/best1700.c	L2846-2899	54	chip model (2026-11-26)
+hw/arm/best1700.c	L2901-2902	2	chip model (2026-11-26)
+hw/arm/best1700.c	L2903-2937	35	chip model (2026-11-26)
+hw/arm/best1700.c	L2958-2965	8	chip model (2026-11-26)
+hw/arm/best1700.c	L2967-2977	11	chip model (2026-11-26)
+hw/arm/best1700.c	L3099-3101	3	chip model (2026-11-26)
+hw/arm/best1700.c	L3105-3105	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3110-3121	12	chip model (2026-11-26)
+hw/arm/best1700.c	L3155-3169	15	chip model (2026-11-26)
+hw/arm/best1700.c	L3171-3171	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3177-3180	4	chip model (2026-11-26)
+hw/arm/best1700.c	L3182-3182	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3184-3185	2	chip model (2026-11-26)
+hw/arm/best1700.c	L3187-3187	1	chip model (2026-11-26)
+hw/arm/best1700.c	L3305-3306	2	chip model (2026-11-26)
+hw/arm/best1700.c	L3314-3323	10	chip model (2026-11-26)
+hw/arm/best1700.c	L3345-3349	5	chip model (2026-11-26)
+hw/arm/best1700.c	L3423-3425	3	chip model (2026-11-26)
+hw/arm/best1700.c	L3987-4040	54	BLE controller exchange-memory model
+hw/arm/best1700.c	L4072-4225	154	BLE controller exchange-memory model
+hw/arm/best1700.c	L4555-4569	15	board wiring
+hw/arm/best1700.c	L5062-5064	3	board wiring
+hw/arm/best1700.c	L5165-5167	3	NAND controller model
+hw/arm/best1700.c	L5269-5281	13	board wiring
+hw/arm/best1700.c	L5417-5496	80	board wiring
+hw/arm/best1700.c	L5497-5510	14	chip model (2026-11-26)
+hw/arm/best1700.c	L5512-5546	35	chip model (2026-11-26)
+hw/arm/best1700.c	ours_bth_gpdma_periph_ready	17	board wiring
 hw/arm/best1700_aon.c	L30-32	3	chip model (2026-11-26)
 hw/arm/best1700_aon.c	L335-338	4	chip model (2026-11-26)
 hw/arm/best1700_aon.h	L69-76	8	chip model (2026-11-26)
-hw/arm/best1700_btc_baseband.c	L1133-1181	49	BLE controller exchange-memory model
-hw/arm/best1700_btc_baseband.c	L982-985	4	BLE controller exchange-memory model
+hw/arm/best1700_btc_baseband.c	L1101-1104	4	BLE controller exchange-memory model
+hw/arm/best1700_btc_baseband.c	L1252-1300	49	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	ours_clock_at	11	register-level model
 hw/arm/best1700_btc_baseband.c	ours_et_kick	42	BLE controller exchange-memory model
 hw/arm/best1700_btc_baseband.c	ours_et_run	95	BLE controller exchange-memory model
@@ -156,14 +175,14 @@ hw/arm/max17335.c	L3-16	14	register-level model
 hw/arm/max17335.c	mx_realize	21	register-level model
 hw/arm/max17335.c	mx_recv	11	register-level model
 hw/arm/max17335.c	mx_send	16	register-level model
-hw/arm/miband_gpu.c	gpu_paint_state_supported	40	GPU/format table
+hw/arm/miband_gpu.c	gpu_paint_state_supported	43	GPU/format table
 hw/arm/miband_gpu.c	gpu_path_parse/count	1	GPU/format table
 hw/arm/miband_gpu.c	gpu_source_color_tap	10	GPU/format table
-hw/arm/miband_gpu.c	gpu_source_content_supported	42	GPU/format table
-hw/arm/miband_gpu.c	gpu_source_layout	116	GPU/format table
-hw/arm/miband_gpu.c	gpu_source_sample	63	GPU/format table
+hw/arm/miband_gpu.c	gpu_source_content_supported	54	GPU/format table
+hw/arm/miband_gpu.c	gpu_source_layout	138	GPU/format table
+hw/arm/miband_gpu.c	gpu_source_sample	64	GPU/format table
 hw/arm/miband_gpu.c	ours_straight_apply	12	GPU/format table
-hw/arm/miband_gpu.c	ours_straight_kind	10	GPU/format table
+hw/arm/miband_gpu.c	ours_straight_kind	14	GPU/format table
 hw/arm/ots_imu.c	L2-25	24	register-level model
 hw/arm/ots_imu.c	fifo_config_changed	15	register-level model
 hw/arm/ots_imu.c	fifo_push	25	register-level model
@@ -177,13 +196,13 @@ hw/arm/ots_knob.c	ots_send	24	register-level model
 hw/arm/ots_knob_regs.h	ots_cfg1_read	4	register-level model
 hw/arm/ots_knob_regs.h	ots_cfg1_write	7	register-level model
 hw/arm/ots_regdev.c	*	129	register-level model
-hw/arm/ours_btc_air.c	*	1571	virtual central (owner-waived, 2026-11-15)
+hw/arm/ours_btc_air.c	*	2733	virtual central (owner-waived, 2026-11-15)
 hw/arm/ours_lcdc.c	L3-3	1	register-level model
 hw/arm/ours_lcdc.c	L75-91	17	register-level model
 hw/arm/ours_lcdc.c	lcdc_frame	107	register-level model
 hw/arm/ours_lcdc.c	lcdc_write	18	register-level model
 hw/arm/ours_lcdc.c	ours_lcdc_create	61	register-level model
-hw/arm/ours_nand.c	*	1051	NAND controller model
+hw/arm/ours_nand.c	*	1074	NAND controller model
 hw/arm/ours_nand.h	*	42	NAND controller model
 hw/arm/ours_pmic77713.c	*	96	register-level model
 hw/arm/ours_pmic77713_core.h	*	56	register-level model

@@ -128,8 +128,102 @@ static void baseband_clear_sw_trigger(Best1700BtcBaseband *s, unsigned index)
     baseband_refresh_trigger_status(s);
 }
 
+/* ours (HARNESS ASSUMPTION): what the +d00 pulse does to the three timestamp targets (+0e8..+0fc).
+ * The model keeps a programmed target over the pulse: a guest that writes its saved targets back BEFORE the pulse and never
+ * again after it, and leaves a target that is not yet due to the hardware, needs the target to survive. No chip document says
+ * whether the pulse clears them.
+ * Default: the targets are kept; baseband_correction_expired arms them once the clock is corrected.
+ * OURS_BTC_RESTORE_DROPS_TIMERS=1 brings the old behaviour back (the pulse erases them).
+ * Every pulse is counted, and each target that the old behaviour would have erased although it was programmed, enabled and not
+ * yet due gets one log line. The controller sleeps between any two radio events (over 100 pulses a second in a connection), so
+ * after the first OURS_RESTORE_FULL pulses only the cases that matter get a line: target 1 (the next radio event) further away
+ * than the correction takes, at most OURS_RESTORE_LINES; a total follows every OURS_RESTORE_SUM pulses.
+ * Diagnostics only: file-scope, not in the state struct (its layout is shared with other objects). */
+#define OURS_RESTORE_FULL 100
+#define OURS_RESTORE_LINES 2000
+#define OURS_RESTORE_SUM 5000
+static unsigned ours_restore_n, ours_restore_kept_fired;
+static uint64_t ours_restore_hit, ours_restore_early;   /* pulses with any such target; with target 1 not due by the end of the correction */
+static uint8_t ours_kept_mask;      /* targets that were kept over a pulse and have not fired or been rewritten since */
+static bool ours_restore_drops(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("OURS_BTC_RESTORE_DROPS_TIMERS");
+        on = e && *e && strcmp(e, "0") != 0;
+        fprintf(stderr, "ours-restore: the +d00 pulse %s the timestamp targets (OURS_BTC_RESTORE_DROPS_TIMERS %s)\n",
+                on ? "ERASES (old behaviour)" : "keeps", on ? "on" : "off");
+    }
+    return on;
+}
+
+/* The rate limit of the "past/ambiguous target is not armed" line applies only while the targets are kept (the default); with
+ * OURS_BTC_RESTORE_DROPS_TIMERS on, every refusal gets its line, as in earlier versions. Same reading of the variable as
+ * ours_restore_drops, without its log line (that line keeps its place at the first pulse). Diagnostics only, file-scope. */
+#define OURS_PAST_SUM 5000
+static uint64_t ours_past_n;
+static uint8_t ours_past_seen;
+static uint32_t ours_past_slot[3], ours_past_fine[3];
+static bool ours_past_limited(void)
+{
+    static int limited = -1;
+
+    if (limited < 0) {
+        const char *e = getenv("OURS_BTC_RESTORE_DROPS_TIMERS");
+        limited = !(e && *e && strcmp(e, "0") != 0);
+    }
+    return limited;
+}
+
+static void ours_restore_note(Best1700BtcBaseband *s, bool drops)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t hus = s->native_base_hus + baseband_elapsed_hus(s);
+    unsigned noted = 0;
+    bool full = ours_restore_n < OURS_RESTORE_FULL;
+
+    ours_restore_n++;
+    if (s->sleep_state != BEST1700_BTC_AWAKE && s->lpo_hz) {
+        hus += (uint64_t)s->sleep_elapsed * 2000000u / s->lpo_hz;   /* the slept time that the correction will add */
+    }
+    for (unsigned i = 0; i < G_N_ELEMENTS(s->targets); i++) {
+        Best1700BtcTimestampTarget *t = &s->targets[i];
+        uint64_t due = (uint64_t)t->slot * HALF_SLOT_HUS + HALF_SLOT_HUS - 1 - t->fine;
+        uint64_t left = (due + CLOCK_PERIOD_HUS - hus % CLOCK_PERIOD_HUS) % CLOCK_PERIOD_HUS;
+
+        if (t->written != 3 || !(s->irq_enable & (1u << (5 + i))) || left >= CLOCK_PERIOD_HUS / 2) {
+            continue;
+        }
+        noted++;
+        if (!drops) {
+            ours_kept_mask |= 1u << i;
+        }
+        if (i == 0 && left * HALF_US_NS > s->correction_latency_ns) {
+            ours_restore_early++;
+        }
+        if (!full && !(i == 0 && left * HALF_US_NS > s->correction_latency_ns && ours_restore_early <= OURS_RESTORE_LINES)) {
+            continue;
+        }
+        fprintf(stderr, "ours-restore: pulse %u t=%" PRId64 " target%u slot=0x%07x enabled, due in %.3f ms: %s\n",
+                ours_restore_n, now, i + 1, t->slot, left * HALF_US_NS / 1e6, drops ? "ERASED" : "kept");
+    }
+    ours_restore_hit += noted != 0;
+    if (ours_restore_n % OURS_RESTORE_SUM == 0) {
+        fprintf(stderr, "ours-restore: total t=%" PRId64 " pulses %u, with an enabled target in the future %" PRIu64
+                ", target1 further away than the correction %" PRIu64 ", kept targets that fired %u\n",
+                now, ours_restore_n, ours_restore_hit, ours_restore_early, ours_restore_kept_fired);
+    }
+    if (!noted && full) {
+        fprintf(stderr, "ours-restore: pulse %u t=%" PRId64 " no enabled target in the future\n", ours_restore_n, now);
+    }
+}
+
 static void baseband_mac_context_restore(Best1700BtcBaseband *s)
 {
+    bool drops = ours_restore_drops();
+
+    ours_restore_note(s, drops);
     /* The warm restore path replays the retained register image, enables the
      * BT core and then pulses +d00 before restoring interrupt enables. Treat
      * the pulse as a MAC transient-state boundary: stale status, aborts and
@@ -146,7 +240,7 @@ static void baseband_mac_context_restore(Best1700BtcBaseband *s)
     s->ble_error = 0;
     timer_del(s->ble_abort_timer);
     s->ble_abort_pending = 0;
-    for (unsigned i = 0; i < G_N_ELEMENTS(s->targets); i++) {
+    for (unsigned i = 0; drops && i < G_N_ELEMENTS(s->targets); i++) {
         timer_del(s->targets[i].timer);
         s->targets[i].written = 0;
     }
@@ -211,6 +305,14 @@ static void baseband_target_expired(void *opaque)
 
     /* A real virtual-time deadline produces pending independently of the
      * interrupt mask. ACK and mask writes must never rearm this event. */
+    if (ours_kept_mask & (1u << target->index)) {
+        ours_kept_mask &= ~(1u << target->index);
+        ours_restore_kept_fired++;
+        if (ours_restore_n <= OURS_RESTORE_FULL) {
+            fprintf(stderr, "ours-restore: kept target%u slot=0x%07x fires t=%" PRId64 " (%u so far)\n", target->index + 1,
+                    target->slot, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), ours_restore_kept_fired);
+        }
+    }
     s->irq_status |= 1u << (5 + target->index);
     baseband_update_irq(s);
 }
@@ -254,6 +356,23 @@ static void baseband_program_target(Best1700BtcBaseband *s, unsigned index)
         /* The verified driver uses future targets, at most 900 seconds out.
          * Past/ambiguous targets remain readable but do not invent a missed
          * event or a match one full wrap away. A later field write retries. */
+        if (ours_past_limited()) {
+            /* with the targets kept (the default) a target that is already past is re-checked at
+             * every correction, about 30 times a second. One line per target value, then a total every OURS_PAST_SUM. */
+            ours_past_n++;
+            if (!(ours_past_seen & (1u << index)) || ours_past_slot[index] != t->slot || ours_past_fine[index] != t->fine) {
+                ours_past_seen |= 1u << index;
+                ours_past_slot[index] = t->slot;
+                ours_past_fine[index] = t->fine;
+                qemu_log_mask(LOG_UNIMP,
+                    "best1700 BTC target%u past/ambiguous target is not armed "
+                    "slot=0x%08x fine=%u (logged once per target value)\n", index + 1, t->slot, t->fine);
+            }
+            if (ours_past_n % OURS_PAST_SUM == 0) {
+                qemu_log_mask(LOG_UNIMP, "best1700 BTC past/ambiguous targets not armed: %" PRIu64 " so far\n", ours_past_n);
+            }
+            return;
+        }
         qemu_log_mask(LOG_UNIMP,
             "best1700 BTC target%u past/ambiguous target is not armed "
             "slot=0x%08x fine=%u\n", index + 1, t->slot, t->fine);
@@ -1456,6 +1575,7 @@ static MemTxResult baseband_write(void *opaque, hwaddr offset, uint64_t value,
             return baseband_unsupported(offset, true, value);
         }
         s->targets[(offset - 0xe8) / 8].slot = value;
+        ours_kept_mask &= ~(1u << ((offset - 0xe8) / 8));   /* programmed anew: no longer "kept over a pulse" */
         s->targets[(offset - 0xe8) / 8].written |= 1;
         baseband_program_target(s, (offset - 0xe8) / 8);
         break;
@@ -1706,6 +1826,7 @@ void best1700_btc_baseband_reset(Best1700BtcBaseband *s)
     s->correction_iso_hus = 0;
     s->iso_control = 0;
     s->correction_written = 0;
+    s->air_rx_idx = 0;   /* the restarted firmware reads its RX ring from descriptor 0 again (ours) */
     s->sleep_state = BEST1700_BTC_AWAKE;
     baseband_refresh_trigger_status(s);
     baseband_sleep_sync(s);

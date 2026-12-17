@@ -47,6 +47,8 @@ void best1700_dma_set_irq(Best1700Dma *s, qemu_irq irq);
 void best1700_dma_connect_terminal(Best1700Dma *s, void *opaque,
                                    Best1700DmaTerminalCallback callback);
 void best1700_dma_connect_periph_ready(Best1700Dma *s, void *opaque, Best1700DmaPeriphReady cb);
+/* ours (HARNESS): a source that gives samples by the clock tells the DMA that periph_ready may now say yes. */
+void best1700_dma_kick(Best1700Dma *s);
 void best1700_dma_reset(Best1700Dma *s);
 void best1700_dma_destroy(Best1700Dma *s);
 

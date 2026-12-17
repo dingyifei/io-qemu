@@ -25,6 +25,7 @@
 #include "qemu/bitops.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 #include "hw/sysbus.h"
 #include "ours_nand.h"
 
@@ -234,6 +235,14 @@ static void feature_write(OursNandState *s, uint8_t addr, uint8_t val)
     }
 }
 
+/* OURS_NAND_WLOG (default off): one line per stored program and erase (virtual ms, what, row). */
+static void wlog(const char *what, uint32_t row)
+{
+    static FILE *f; static int st;
+    if (!st) { const char *p = getenv("OURS_NAND_WLOG"); st = 1; if (p && *p) { f = fopen(p, "w"); } }
+    if (f) { fprintf(f, "%" PRId64 "\t%s\t%u\n", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL), what, row); fflush(f); }
+}
+
 static uint32_t row_of(uint32_t row)
 {
     if (row >= NUM_ROWS) {
@@ -293,6 +302,7 @@ static void die_program_exec(OursNandState *s, uint32_t row)
         p[i] &= s->cache[i];                 /* NAND programming can only clear bits */
     }
     s->wel = false;
+    wlog("program", row);
     TR(s, "  program-exec row=0x%x stored\n", row);
 }
 
@@ -317,6 +327,7 @@ static void die_block_erase(OursNandState *s, uint32_t row)
                             GUINT_TO_POINTER(block * PAGES_PER_BLOCK + i));
     }
     s->wel = false;
+    wlog("erase", block * PAGES_PER_BLOCK);
     TR(s, "  block-erase block=%u\n", block);
 }
 
@@ -344,6 +355,17 @@ static void kick_rx(OursNandState *s)
     if (rx_kick_fn && s == the_nand) {
         rx_kick_fn(rx_kick_opaque);
     }
+}
+
+void ours_nand_export(const char *path);
+void ours_nand_export(const char *path)      /* the die's data bytes, row 0 first, as the model holds them now */
+{
+    FILE *f = fopen(path, "wb"); uint8_t blank[PAGE_DATA]; memset(blank, 0xff, sizeof(blank));
+    if (!f || !the_nand) { fprintf(stderr, "ours-nand: export to %s failed\n", path); return; }
+    for (uint32_t r = 0; r < NUM_ROWS; r++) {
+        const uint8_t *p = g_hash_table_lookup(the_nand->pages, GUINT_TO_POINTER(r)); fwrite(p ? p : blank, 1, PAGE_DATA, f);
+    }
+    fclose(f);
 }
 
 uint32_t ours_nand_rx_pending(void)
@@ -954,6 +976,7 @@ static void ours_nand_realize(DeviceState *dev, Error **errp)
 
     s->trace = t ? atoi(t) : 0;
     the_nand = s;
+    wlog("start", 0);   /* so a log without writes exists, and a missing log means no log */
     if (s->trace) {
         fprintf(stderr, "ours-nand: trace level %d\n", s->trace);
     }

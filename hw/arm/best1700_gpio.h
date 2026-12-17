@@ -57,6 +57,7 @@ struct Best1700GpioState {
 };
 
 void best1700_gpio_set_input(Best1700GpioState *s, unsigned pin, bool high);
+void best1700_gpio_hold_from_env(Best1700GpioState *s);   /* OURS_GPIO_HOLD=<pin>:<0|1>, default off */
 void best1700_gpio_reset(Best1700GpioState *s);
 
 #endif

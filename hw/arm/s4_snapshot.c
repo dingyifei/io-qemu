@@ -1018,6 +1018,8 @@ static char *s4_snap_path(const char *prefix, const char *ext)
     return g_strdup_printf("%s.%.16s.%s", prefix, s4_key_hex, ext);
 }
 
+bool ours_codec_in_use(void);   /* ours_codec_mic.h, in best1700.c */
+
 static const char *const u0_env[] = { "OURS_UART0_CONSOLE", "OURS_UART0_SCRIPT", "OURS_UART0_LOG", NULL };   /* H75 */
 
 static void s4_fault_or_die(const char *when)
@@ -1042,6 +1044,10 @@ static void s4_fault_or_die(const char *when)
     }
     if (getenv("OURS_DMA2") && *getenv("OURS_DMA2")) {   /* H88: the third DMA instance's registers are file-scope, not in the snapshot tables */
         error_report("s4: refusing to %s a snapshot: the DMA2 model is on (OURS_DMA2 is set); its state is not part of the snapshot; unset OURS_DMA2 for a snapshot run", when);
+        exit(1);
+    }
+    if (ours_codec_in_use()) {   /* H100: the audio chip's registers and sample clock are file-scope, not in the snapshot tables */
+        error_report("s4: refusing to %s a snapshot: the microphone's chip has been used in this run (hw/arm/ours_codec_mic.h); its state is not part of the snapshot", when);
         exit(1);
     }
     for (const char *const *n = u0_env; *n; n++) {

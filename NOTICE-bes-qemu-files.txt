@@ -176,17 +176,17 @@ hw/arm/bes_runtime_decode.inc
 hw/arm/best1503_package_config.h
 
 # B. The same project files with our edits (37 files; our edits are GPL-2.0-or-later and are listed in scripts/release-ours.list).
-#    In 21 of them lines of the project were changed or removed (122 lines in all); the other 16 only have lines added.
+#    In 22 of them lines of the project were changed or removed (132 lines in all); the other 15 only have lines added.
 #    This repository grants no licence for the project's lines, changed or not (see NOTICE section 3).
 #    columns: path <TAB> project lines changed or removed <TAB> lines of ours
 hw/arm/aw86225.c	1	2
 hw/arm/bes1806p.c	1	2
 hw/arm/bes_runtime_config.c	0	2
-hw/arm/best1700.c	43	1734
+hw/arm/best1700.c	44	1826
 hw/arm/best1700_aon.c	0	8
 hw/arm/best1700_aon.h	0	9
 hw/arm/best1700_btc_aon.c	1	5
-hw/arm/best1700_btc_baseband.c	1	361
+hw/arm/best1700_btc_baseband.c	2	483
 hw/arm/best1700_btc_baseband.h	0	18
 hw/arm/best1700_btc_cmu.c	1	5
 hw/arm/best1700_btc_cpudump.c	1	5
@@ -196,12 +196,12 @@ hw/arm/best1700_btc_ipc.h	0	7
 hw/arm/best1700_btc_modem.c	1	5
 hw/arm/best1700_btc_power.c	1	5
 hw/arm/best1700_bth_power.c	1	5
-hw/arm/best1700_dma.c	2	43
-hw/arm/best1700_dma.h	0	6
+hw/arm/best1700_dma.c	3	52
+hw/arm/best1700_dma.h	0	8
 hw/arm/best1700_flash.c	0	171
 hw/arm/best1700_flash.h	0	13
-hw/arm/best1700_gpio.c	0	39
-hw/arm/best1700_gpio.h	0	3
+hw/arm/best1700_gpio.c	2	74
+hw/arm/best1700_gpio.h	0	4
 hw/arm/best1700_hifi4_endpoint.c	0	3
 hw/arm/best1700_i2c.c	8	34
 hw/arm/best1700_i2c.h	1	3
@@ -214,7 +214,7 @@ hw/arm/cst9217.c	1	2
 hw/arm/gpio_button.c	1	112
 hw/arm/guest_power.c	1	2
 hw/arm/miband_display_bridge.c	0	3
-hw/arm/miband_gpu.c	39	549
+hw/arm/miband_gpu.c	44	680
 hw/arm/miband_panel_device.c	0	3
 
 # C. QEMU files that the project's backport patches changed (26 files). They are QEMU files and keep their QEMU licences;

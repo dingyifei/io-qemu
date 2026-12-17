@@ -275,6 +275,11 @@ carousel menu on 1.0.6.11 (about 47 s) and on TMG12 C4 (about 47.2 s). Stock 1.0
 comes at about 42.6 s without fonts and 29.5 s with). Without fonts the text is drawn as boxes. A firmware that does not wait for a phone does
 not need the central.
 
+The central has more switches than this start line uses: link throughput (data length, PDU size, ATT MTU, connection
+interval), ordinary app messages from a file, a firmware package sender and a phone-side AMS and ANCS server. Each is off
+unless set; with all of them unset the knobs change nothing. The central's fixes H115 to H118 are always on.
+`docs/central.md` lists the switches, says when each is read and what it assumes.
+
 ### Display
 
 The emulator models the display controller and the GPU the guest draws with. With `OURS_LCDC=1` and `OURS_LCDC_OUT=folder` it
@@ -318,16 +323,31 @@ Read-only, off unless set; every address, offset and size is yours.
   for each of the first 600 draws in that mode to the QEMU log (`-d unimp`). With `MIBAND_GPU_VERIFY=1`, which draws every
   draw twice, each draw is still noted once. The bytes after are the model's output, not the chip's.
 
-`tests/ours/test_best1700_diag_qtest.py` checks these with synthetic values (run it like the chip-reset qtest below).
+- **NAND write log.** `OURS_NAND_WLOG=<file>` (off when unset or empty) writes one tab-separated line for each program and
+  each block erase that the NAND model stores: virtual ms, `program` or `erase`, and the row (for an erase, the block's
+  first row). The file is created when the NAND device starts and gets a `start` line first, so a log that holds only that
+  line means nothing was stored. A file that cannot be created is not reported: check that it exists.
+
+`tests/ours/test_best1700_diag_qtest.py` checks the PC sampler and the GPU fade capture with synthetic values (run it like
+the chip-reset qtest below).
 
 ### Boot snapshots
 
 `OURS_S4=1` and the other `OURS_S4_*` variables (documented at the top of `hw/arm/s4_snapshot.c`) save and load a snapshot of
 a booted machine. A snapshot loads only into the same build with the same inputs: its key holds the emulator build, the
 images, the profile bytes, the `nor-image` bytes and the relevant environment, and a mismatch is refused. Snapshots are not
-portable across builds. The table that describes the layout of the machine state changed in this release (the table hash
+portable across builds. The table that describes the layout of the machine state changed in r12 (the table hash
 is `8bf1085554da204c`; an earlier build had another), so a snapshot made by any earlier build of this emulator does not
 load here. Make your snapshots with the binary you keep.
+
+Every `OURS_*` and `MIBAND_*` variable other than the snapshot's own and the input socket's is part of the key: most by
+their value, a few named in `hw/arm/s4_guard.h` by the content of the file they name or only by being set. The newer
+switches that name a file (`OURS_MIC_FILE`, `OURS_NAND_WLOG`, `OURS_AIR_APP_SEND`, `OURS_AIR_OTA` and the other
+`OURS_AIR_OTA_*` paths) are keyed by the name, not by the file's content. `OURS_CODEC=1` refuses to save a snapshot once
+the guest has touched the microphone's chip (below). The state of the firmware package sender, of the app message list, of
+the NAND write log and of the advertising-command hold is not saved in a snapshot, and nothing refuses for them: do not
+rely on them across a load. The AMS and ANCS server's state is saved only when `OURS_AIR_AMS` is on, so `OURS_AIR_AMS` unset
+adds nothing to a snapshot.
 
 ### Chip reset, second boot image, extra DMA instance, NOR remap
 
@@ -429,6 +449,87 @@ Earlier versions of this tree ignored 0xa2d, so a draw with a nonzero origin rea
 `tests/ours/test_gpu_srcorigin_qtest.py` checks every accepted source format, as a blit and as a path pattern, with
 synthetic values only (run it like the chip-reset qtest above). With `MIBAND_BEST1700_QEMU_REF` set to a binary without
 the source origin, it also checks that this binary with `OURS_GPU_SRC_ORIGIN=0` draws the same pixels.
+
+### GPU pictures of a newer release
+
+A newer stock release draws some pictures with source formats and paint modes that earlier versions of this tree left
+unrendered. The GPU model now paints them. Each rule is a harness assumption (H96 to H99, `docs/scenarios.md`); none was
+compared with the hardware.
+
+- **H96.** A BGRA8888 path pattern sampled LINEAR with PAD (source format 0x01011107) whose sampled row has translucent
+  texels is painted when every texel of the row is black. A row that mixes translucent texels with coloured ones stays
+  unrendered.
+- **H97.** Paint mode 0xe101 (image mode RECOLOR with SRC_OVER) on an A8 source (0x01000102) is painted in the pen colour,
+  scaled by the texel's alpha and the pen alpha. Mode 0xe101 on any other source stays unrendered.
+- **H98.** The LINEAR filter on two pictures, INDEX4 (0x01010700) and BGRA8888 (0x01010107), with paint mode 0xa101: two
+  taps along x in the row that holds v.
+- **H99.** The alpha rule of those pictures: 0x01010700 is straight alpha like 0x01000700; 0x01000107 and 0x01010107 are
+  taken to hold colour already scaled by alpha, so the pen alpha scales colour and alpha once. At pen alpha 0xff a texel is
+  painted as stored. This changes one draw that was painted before: 0x01000107 with paint mode 0xa101 at a pen alpha below
+  0xff now has its colour scaled by the pen alpha too.
+
+These rules are always on, with no switch; a draw that none of them covers is handled as before. The first draw that
+relies on each rule writes one line to the QEMU log under `-d guest_errors`:
+`gpu-assumed: H<n> a25=<source format> a00=<paint mode> a10=<target format>: <what>` (none for 0x01000107).
+
+Host tests, no emulator:
+
+- `tests/ours/run-gpu-formats-test.sh <build folder> [--teeth]` checks the four rules against expected pixels computed
+  by `tests/ours/gpu_formats_expect.py`. The build folder is only read, for the compile flags of `miband_gpu.c`. `--teeth`
+  also builds broken copies of the model, one change each, and fails if the test misses one. `GPU_TEST_LOG=1` prints the
+  model's log lines.
+- `tests/ours/run-gpu-replay.sh <build folder> <older miband_gpu.c> FOLDER...` runs command buffers you recorded through
+  an older copy of the GPU model and through this one, and compares what they write; exit 0 means nothing the older model
+  painted changed. A folder holds either `stream-*.bin` files (recorded with `OURS_GPU_STREAM_DIR=<folder>`) or the draw
+  dump's `draw-NNN` folders (`MIBAND_AGGRESSIVE_DUMP_DIR`). `GPU_REPLAY_EXPECT=<a25>/<a00>[,...]` (8 hex digits each)
+  names draws whose pixels are meant to change: they are counted and listed, not failed. `GPU_REPLAY_PER_PIXEL` (any
+  value) also runs the per-pixel path, and `GPU_REPLAY_OUT=<folder>` writes the new model's target of each dumped draw.
+  Both models start from the same made-up memory, so the replay shows that two models agree, not that a picture is
+  right. No recording ships with this tree.
+
+### Microphone chip, held GPIO pin, Bluetooth controller fixes
+
+These are model changes of the chip and the board. The microphone and the held pin are off unless set; the two
+controller fixes are on by default.
+
+- **`OURS_CODEC=1`** (H100 to H103, needs `bth-real-boot=on`; without it the switch is ignored). Maps a register model of the audio chip at 0x50300000 into all three cores, as far as
+  the microphone of capture block 2 needs it: its samples appear at the chip's data port at the rate and channel count the
+  guest set up, paced by the virtual clock, and the Bluetooth core's second DMA takes them. No sound output, filters, gain,
+  clocks or chip interrupts. Unset or any other value leaves 0x50300000 to the Bluetooth core's peripheral window as in
+  earlier versions. The first access prints one `ours-codec: first access` line; each switch-on and switch-off of the
+  microphone prints one `ours-codec: microphone on` or `off` line (the on line gives the rate). A run in which the guest
+  touched the chip cannot save a boot snapshot: its state is not in the snapshot tables.
+- **`OURS_MIC_FILE=<file>`** (H103, needs `OURS_CODEC=1` and `bth-real-boot=on`; set without `OURS_CODEC=1`, the start
+  stops with exit 1; without `bth-real-boot=on` it is ignored). Raw 16-bit
+  little-endian mono samples at the capture rate. Every channel gets the same sample. Each switch-on of the microphone
+  starts the file again, and after its end comes silence. Without it every sample is 0. A file that is missing, empty,
+  over 256 MiB or of an odd length stops the start with exit 1.
+- **`OURS_GPIO_HOLD=<pin>:<0|1>`** (H106). Drives one input pin of the application core's GPIO controller at that level for
+  the whole run, resets included. `ours-gpio:` lines say what the guest read from that pin: one at most every 2 virtual
+  seconds, and one at once when the level it reads changes. A malformed value or a pin out of range stops the start with
+  exit 1. Not refused by a snapshot.
+- **Receive slot after a reset** (H107, no switch). A system reset now sets the virtual radio's receive slot back to the
+  first descriptor, as the restarted controller sets its receive ring up from the start. Earlier versions kept the old slot
+  number across the reset.
+- **The controller's restore pulse keeps its timers** (H108). The Bluetooth controller's restore pulse (+0xd00) leaves
+  programmed timestamp targets armed; they are armed again once the clock correction ends. Earlier versions erased them.
+  `OURS_BTC_RESTORE_DROPS_TIMERS` set to any value other than empty or `0` brings the old behaviour back. The first pulse
+  prints one `ours-restore:` line that says which behaviour is in force; later `ours-restore:` lines are rate-limited (every
+  pulse for the first 100, then only for the next radio event further away than the correction, at most 2000 such lines,
+  and a total every 5000 pulses). With the targets kept, the `-d unimp` line about a past target that is not armed comes
+  once per target value, then as a total every 5000.
+- **`OURS_BTC_ADV_CMD_DELAY_MS=<0..60000>`** (H108, a test switch, off when unset, empty or 0). Holds the first HCI LE Set
+  Extended Advertising Enable command (opcode 0x2039) with enable set of every machine start in the mailbox from the CP
+  core to the controller for that many virtual ms, and every command behind it. It needs
+  `MIBAND_HCI_MAILBOX_TRACE`; without it, or with another value, the start stops with exit 1. Its hold is not saved in a
+  snapshot.
+
+Also on by default, with no switch: the Bluetooth core's second DMA has six channels instead of four (H104), and the DMA
+model asks a peripheral source for data only while its channel runs (H114).
+
+Host tests, no emulator: `tests/ours-codec/run-codec-test.sh` (the chip model with the real DMA model, then broken copies
+that must fail) and `tests/ours-restore/run-restore-test.sh` (the restore pulse, both behaviours). Both need `clang`, or
+the compiler in `CC`.
 
 ## Limits
 

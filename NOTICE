@@ -83,20 +83,20 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       that are not files of the project's repository: the project's tools write
       them from project data when they integrate the project into QEMU. This tree
       holds exactly what the tools write, and we regenerated both to check it;
-  B.  37 files of the project that also carry our edits. In 21 of them lines of the
-      project were changed or removed (122 lines in all; the count for each file
+  B.  37 files of the project that also carry our edits. In 22 of them lines of the
+      project were changed or removed (132 lines in all; the count for each file
       is in NOTICE-bes-qemu-files.txt and the numbers of the changed or removed
-      project lines are in scripts/release-ours.list); in the other 16 files we
+      project lines are in scripts/release-ours.list); in the other 15 files we
       only added lines. So the project's lines are NOT all unchanged in the files
-      of this section. The 21 files, with the number of the project's lines changed
-      or removed in each (the other 16 only have lines added; their counts of lines
+      of this section. The 22 files, with the number of the project's lines changed
+      or removed in each (the other 15 only have lines added; their counts of lines
       of ours are in NOTICE-bes-qemu-files.txt):
 
       hw/arm/aw86225.c                       1
       hw/arm/bes1806p.c                      1
-      hw/arm/best1700.c                     43
+      hw/arm/best1700.c                     44
       hw/arm/best1700_btc_aon.c              1
-      hw/arm/best1700_btc_baseband.c         1
+      hw/arm/best1700_btc_baseband.c         2
       hw/arm/best1700_btc_cmu.c              1
       hw/arm/best1700_btc_cpudump.c          1
       hw/arm/best1700_btc_gpio.c             1
@@ -104,7 +104,8 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       hw/arm/best1700_btc_modem.c            1
       hw/arm/best1700_btc_power.c            1
       hw/arm/best1700_bth_power.c            1
-      hw/arm/best1700_dma.c                  2
+      hw/arm/best1700_dma.c                  3
+      hw/arm/best1700_gpio.c                 2
       hw/arm/best1700_i2c.c                  8
       hw/arm/best1700_i2c.h                  1
       hw/arm/best1700_ispi.c                 3
@@ -112,8 +113,8 @@ tools/integrate_qemu.py writes it into QEMU 8.2.10:
       hw/arm/cst9217.c                       1
       hw/arm/gpio_button.c                   1
       hw/arm/guest_power.c                   1
-      hw/arm/miband_gpu.c                   39
-                                           total 122
+      hw/arm/miband_gpu.c                   44
+                                           total 132
 
   C.  26 QEMU files that the project's backport patches changed (they keep their
       QEMU licences; listed so that the origin is complete).
@@ -149,7 +150,7 @@ What this means for this repository:
 
   - The files of kinds A and A2 are distributed as the project's tools write them,
     under their upstream headers. The files of kind B are the project's files with
-    our edits (and, in 21 of them, with some of the project's lines changed or
+    our edits (and, in 22 of them, with some of the project's lines changed or
     removed, as stated above). No licence is granted by this repository for any of
     these files. The GPL-2.0-or-later grant in section 2 covers only our own files
     and our own edits, and not the project's lines, whether we changed them or not.
@@ -209,6 +210,14 @@ by the explicit decision of the owner of this tree (2026-11-15), who waived for 
 one component the rule that firmware-derived content is kept out. This notice does
 not extend that decision to anything else.
 
+The firmware package sender, hw/arm/ours_ota_core.h with its tests
+tests/ours/ota_test.c and tests/ours/ota_replay_test.py, is part of this component
+and ships under the same decision.
+
+The AMS and ANCS server and the link throughput switches in hw/arm/ours_btc_air.c
+are written from public specifications only (the Bluetooth Core specification and
+Apple's AMS and ANCS specifications) and do not rest on that decision.
+
   - The files contain no firmware image, no vendor document and no code of a vendor
     app, and no table copied from a binary. They DO contain protocol constants of the
     vendor's application protocol that we read from the vendor's own stock firmware
@@ -218,6 +227,9 @@ not extend that decision to anything else.
     protocol field values. They are shipped for interoperability, by the owner's
     decision. Everything else (device addresses, pairing keys, times, identity values)
     is synthetic.
+  - The firmware package sender's files also contain the message types, JSON keys,
+    envelope fields and package-manifest format of the vendor's firmware update
+    business (0x09), observed in the vendor's phone app.
   - They are ours and are licensed under GPL-2.0-or-later (section 2). No licence
     to any vendor material is granted or implied. Names of products and companies
     are used only to say what the emulator interoperates with; they belong to their

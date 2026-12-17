@@ -61,6 +61,11 @@ KIND = [
 # reason text (substring, lower case) -> generic class written into the table
 WHY = [
     ('owner-waived (central', 'OWNER-WAIVED (central, 2026-11-15)'),
+    ('gpu format codes in docs', 'generic constants, and GPU format codes and the audio block base (hardware model) named in the documentation'),
+    ('gpu host test values', 'GPU format codes, GPU state values and SoC windows (hardware model), float bit patterns, synthetic pens and colours of the host test'),
+    ('gpu format code', 'GPU format codes, GPU state values and SoC windows (hardware model; owner decision 2026-11-15: published)'),
+    ('audio chip register', 'chip register of the audio block (hardware model; owner decisions 2026-11-15 and 2026-11-26)'),
+    ('ota sender', 'OWNER-WAIVED (central, 2026-11-15): the firmware package sender of the virtual central, and our own log and error text'),
     ('open owner question', 'owner decision 2026-11-15: published (hardware model, listed only)'),
     ('firmware log line', 'FIRMWARE LOG LINE QUOTED IN A COMMENT (to be removed, not accepted)'),
     ('firmware address not listed', 'FIRMWARE ADDRESS NOT YET ON THE OWNER-PUBLISHED LIST (see the notes of the release)'),

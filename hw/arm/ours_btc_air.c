@@ -23,6 +23,7 @@
 #include "ours_le_ccm.h"
 #include "ours_sha256.h"
 #include "s4_snapshot.h"
+#include "ours_ota_core.h"
 
 static FILE *air_log;
 static int air_state; /* 0 unknown, 1 on, -1 off */
@@ -43,6 +44,10 @@ static bool app_authed(void);
 static bool app_cb_done(void);
 static void enc_note(const char *what, const uint8_t *d, unsigned n, int64_t ns);
 static void enc_note_rsp(const uint8_t *pl, unsigned len, int64_t ns);
+static bool ams_on(void);
+static bool ams_att_request(const uint8_t *a, unsigned n);
+static void ams_link_reset(void);
+static void ams_tick(int64_t now_ns);
 
 bool ours_air_enabled(void)
 {
@@ -75,7 +80,25 @@ bool ours_air_enabled(void)
  * CS_BASE + (a + 1) * CS_STRIDE <= RING_OFF, i.e. a < 32 (INF: derived from these layout constants, which are our own static analysis). */
 #define CONN_SLOTS ((RING_OFF - CS_BASE) / CS_STRIDE)
 
-typedef struct { uint8_t llid, len, data[40]; } CPdu;
+/* H110, link throughput knobs (all default off = the old behaviour):
+ *   OURS_AIR_DLE=1   answer the glasses' LL_LENGTH_REQ with 251 octets / 2120 us both ways (Core spec Vol 6 Part B 2.4.2.21,
+ *                    4.5.10; the old answer kept 27), and send our own data PDUs up to OURS_AIR_LLMAX payload octets
+ *   OURS_AIR_LLMAX=n largest payload of a data PDU we send, 27..251 (default 247 with DLE so that payload + MIC <= 251)
+ *   OURS_AIR_MTU=n   the client ATT MTU we ask for and answer with, 23..517 (default 23); our ATT writes carry MTU - 3 bytes
+ * HARNESS ASSUMPTION (H110): the peripheral's RX buffers hold what it announced in its own LL_LENGTH_REQ. */
+static unsigned air_env_u(const char *n, unsigned def, unsigned lo, unsigned hi)
+{
+    const char *e = getenv(n); unsigned long v;
+    if (!e || !*e) { return def; }
+    v = strtoul(e, NULL, 0);
+    return v >= lo && v <= hi ? (unsigned)v : def;
+}
+static bool air_dle(void) { return air_env_u("OURS_AIR_DLE", 0, 0, 1) == 1; }
+static unsigned air_client_mtu(void) { return air_env_u("OURS_AIR_MTU", 23, 23, 517); }
+/* the payload limit of one data PDU we send: 27 until the length exchange was answered with DLE on */
+
+/* data[255]: an LL data PDU payload of up to 251 octets (Data Length Extension) plus room for the 4 MIC octets. */
+typedef struct { uint8_t llid, len, data[255]; } CPdu;
 
 static struct {
     bool active, ended;
@@ -85,12 +108,23 @@ static struct {
     unsigned txn;           /* next TX descriptor (0/1) the peripheral sends from */
     unsigned c_sn, c_nesn;  /* the central's own SN/NESN */
     uint32_t events;
-    CPdu q[8];
+    CPdu q[16];
     unsigned qn;
     unsigned chan_last, hop;
     unsigned kick_notes, attempts;
     int64_t connect_ns, last_ev_ns;
+    bool dle; unsigned peer_maxrx;   /* OURS_AIR_DLE: the length exchange was answered with 251; the glasses' MaxRxOctets */
+    unsigned att_mtu;                /* the ATT MTU in force (23 until an exchange) */
+    uint8_t l2[600]; unsigned l2n;   /* L2CAP reassembly of the glasses' fragmented PDUs (start + continuation) */
 } cn;
+
+static unsigned air_llmax(void)
+{
+    unsigned m;
+    if (!cn.dle) { return 27; }
+    m = air_env_u("OURS_AIR_LLMAX", 247, 27, 251);
+    return m < cn.peer_maxrx ? m : (cn.peer_maxrx >= 27 ? cn.peer_maxrx : 27);
+}
 
 static const char *adv_type_name(unsigned t)
 {
@@ -211,6 +245,14 @@ bool ours_air_adv_event(const uint8_t *em, size_t em_size, uint32_t et_off, unsi
 /* synthetic identities: obviously not real (public address 4f:55:52:53:00:01, "OURS" + 0 1) */
 static const uint8_t central_addr[6] = { 0x01, 0x00, 0x53, 0x52, 0x55, 0x4f };
 
+/* OURS_AIR_CONNINT: the connection interval in 1.25 ms units, 6..24 (default 24). Waits counted in events grow with it. */
+static unsigned conn_units(void)
+{
+    const char *e = getenv("OURS_AIR_CONNINT"); unsigned v = e ? strtoul(e, NULL, 0) : 24;
+    return v >= 6 && v <= 24 ? v : 24;
+}
+
+
 static int air_central_st; /* S4: hoisted from a function-local static so a snapshot carries it */
 bool ours_air_central_enabled(void)
 {
@@ -272,8 +314,10 @@ static void clog(const char *dir, int64_t ns, unsigned ch, const char *what, uns
     if (!air_log) {
         return;
     }
+    static int dmax = -2;   /* OURS_AIR_LOG_DATA_MAX=n: at most n payload bytes in hex per DATA line (default all) */
+    if (dmax == -2) { const char *e = getenv("OURS_AIR_LOG_DATA_MAX"); dmax = e && *e ? atoi(e) : -1; }
     fprintf(air_log, "%u\t%" PRId64 "\t%u\t%u\t-\t-\t%s%s\t0x%02x\t-\t%u\t", air_pdus++, ns, cn.a, ch, dir, what, hdr, len);
-    for (i = 0; i < len; i++) {
+    for (i = 0; i < len && (dmax < 0 || strcmp(what, "DATA") || i < (unsigned)dmax); i++) {
         fprintf(air_log, "%02x", pl[i]);
     }
     fprintf(air_log, "\n");
@@ -288,7 +332,7 @@ static bool ring_put(uint8_t *em, size_t sz, unsigned *ridx, unsigned hdr_word, 
         return false;
     }
     if (rd16(em, d) & 0x8000) {
-        qemu_log_mask(LOG_UNIMP, "ours-air: RX ring slot %u still full (firmware has not drained it); central PDU dropped\n", *ridx);
+        qemu_log_mask(LOG_UNIMP, "ours-air: RX ring slot %u still full (firmware has not drained it); central PDU kept for the next event\n", *ridx);
         return false;
     }
     bufp = (uint32_t)rd16(em, d + 0x14) * 2;
@@ -319,7 +363,7 @@ bool ours_air_connect(uint8_t *em, size_t sz, unsigned *ridx, int64_t now_ns, ui
     uint8_t p[34];
     const uint32_t aa = 0x50829e1b;   /* an access address chosen by us; it follows the Core spec rules for a data-channel access address */
     const uint32_t crci = 0x4f5253;
-    const unsigned winsize = 2, winoff = 1, interval = 24, latency = 0, timeout = 200, hop = 9, sca = 0;
+    const unsigned winsize = 2, winoff = 1, interval = conn_units(), latency = 0, timeout = 200, hop = 9, sca = 0;
 
     memcpy(p, central_addr, 6);                     /* InitA */
     memcpy(p + 6, last_adva, 6);                    /* AdvA: the advertiser's address as it was on air */
@@ -342,6 +386,7 @@ bool ours_air_connect(uint8_t *em, size_t sz, unsigned *ridx, int64_t now_ns, ui
     cn.supervision_ns = (int64_t)timeout * 10000000;
     cn.anchor0_ns = now_ns + (int64_t)(winoff + 1) * 1250000;
     cn.hop = hop; cn.chan_last = 0; cn.txn = 0; cn.c_sn = 0; cn.c_nesn = 0; cn.events = 0; cn.qn = 0;
+    cn.dle = false; cn.peer_maxrx = 27; cn.att_mtu = 23; cn.l2n = 0;
     gc_reset();
     cn.cs = 0; /* learnt from the first connection ET entry (format 3, AA match) */
     clog("C>", now_ns, 37, "CONNECT_IND", 5, 34, p);
@@ -367,6 +412,10 @@ int64_t ours_air_conn_next_anchor(int64_t kick_ns)
 
 static void central_queue(unsigned llid, const uint8_t *d, unsigned len)
 {
+    if (len > 251) {
+        if (air_log) { fprintf(air_log, "# C> HARNESS-ERROR PDU of %u octets not queued (limit 251)\n", len); }
+        return;
+    }
     if (cn.qn < G_N_ELEMENTS(cn.q)) {
         cn.q[cn.qn].llid = llid;
         cn.q[cn.qn].len = len;
@@ -397,8 +446,31 @@ static struct {
     unsigned start_event;
     uint8_t skd_p[8], iv_p[4]; bool have_rsp;
     uint8_t sk[16], iv[8];   /* sk: MSO-first standard AES key as the spec prints it; iv: IV_C air bytes || IV_P air bytes */
+    /* data_paused: our STK LL_ENC_REQ is queued or sent and the encryption start is not over yet (no LL_START_ENC_RSP from the
+     * peripheral, no reject). While it is set the central sends only Empty PDUs, LL_TERMINATE_IND and the PDUs the procedure needs
+     * (LL_ENC_REQ, LL_START_ENC_RSP); every other queued PDU, data or LL control, waits in order. Core 7.0 Vol 6 Part B:
+     *   5.1.3.1.1: "After these Data Physical Channel PDUs are acknowledged, until this procedure has completed or specifies
+     *   otherwise, the Link Layer of the Central shall only send Empty PDUs, LL_TERMINATE_IND PDUs, and PDUs required by this
+     *   procedure."
+     *   5.1.3.1.3: "If, at any time during the procedure after the Peripheral has received the LL_ENC_REQ or LL_ENC_ECDH_REQ PDU or
+     *   the Central has received the LL_ENC_RSP or LL_ENC_ECDH_RSP PDU, the Link Layer of the Central or the Peripheral receives an
+     *   unexpected Data Physical Channel PDU from the peer Link Layer, then it shall immediately exit the Connection state, and shall
+     *   transition to the Standby state. The Host shall be notified that the link has been disconnected with the error code
+     *   Connection Terminated Due to MIC Failure (0x3D)."
+     * The procedure has completed in the Central when it receives the peripheral's LL_START_ENC_RSP (5.1.3.1.3) or an
+     * LL_REJECT_IND / LL_REJECT_EXT_IND (5.1.3.1.1, 5.1.3.1.3). HARNESS H118: a peripheral that follows 5.1.3.1.3 ends a link
+     * with 0x3d when the central sends a data PDU in this window, so the central holds them. It sits in the padding before c2p_ctr,
+     * so sizeof(enc) and the snapshot layout stay as they were; an older snapshot loads it as 0. */
+    bool data_paused;
     uint64_t c2p_ctr, p2c_ctr;
 } enc;
+_Static_assert(sizeof(enc) == 72 && offsetof(__typeof__(enc), c2p_ctr) == 56, "enc layout is part of the S4 snapshot");
+/* the PDUs our central may send while data_paused is set (Core 7.0 Vol 6 Part B 5.1.3.1.1): LL_TERMINATE_IND (0x02) and the
+ * procedure's own LL_ENC_REQ (0x03) and LL_START_ENC_RSP (0x06); Empty PDUs are never queued */
+static bool enc_pause_allows(const CPdu *q)
+{
+    return q->llid == 3 && q->len >= 1 && (q->data[0] == 0x02 || q->data[0] == 0x03 || q->data[0] == 0x06);
+}
 static const uint8_t enc_rand[8] = { 0x4f, 0x55, 0x52, 0x53, 0x45, 0x4e, 0x43, 0x31 };  /* "OURSENC1" synthetic */
 static const uint8_t enc_ediv[2] = { 0x4f, 0x53 };                                      /* synthetic */
 static const uint8_t enc_skd_c[8] = { 0x53, 0x4b, 0x44, 0x43, 0x00, 0x00, 0x00, 0x01 }; /* synthetic */
@@ -462,8 +534,14 @@ static void central_answer(const uint8_t *pl, unsigned len, int64_t ns)
         r[8] = 0x00; /* FeatureSet octet 7: no feature bit set; explicit, because the byte is part of the 9-byte PDU */
         central_queue(3, r, 9);
         break;
-    case 0x14: /* LL_LENGTH_REQ -> LL_LENGTH_RSP (27/328/27/328) */
-        { uint8_t l[9] = { 0x15, 0x1b, 0, 0x48, 1, 0x1b, 0, 0x48, 1 }; central_queue(3, l, 9); }
+    case 0x14: /* LL_LENGTH_REQ -> LL_LENGTH_RSP (27/328/27/328; with OURS_AIR_DLE 251/2120/251/2120) */
+        if (air_dle()) {
+            uint8_t l[9] = { 0x15, 251, 0, 0x48, 0x08, 251, 0, 0x48, 0x08 };
+            cn.peer_maxrx = len >= 3 ? (unsigned)(pl[1] | (pl[2] << 8)) : 27;
+            cn.dle = true;
+            central_queue(3, l, 9);
+            if (air_log) { fprintf(air_log, "# C> LL_LENGTH_RSP 251/2120/251/2120 (OURS_AIR_DLE); the glasses' MaxRxOctets %u; our data PDUs now carry up to %u octets\n", cn.peer_maxrx, air_llmax()); }
+        } else { uint8_t l[9] = { 0x15, 0x1b, 0, 0x48, 1, 0x1b, 0, 0x48, 1 }; central_queue(3, l, 9); }
         break;
     case 0x02: /* LL_TERMINATE_IND: the central just stops (ack is implicit) */
         cn.active = false; cn.ended = true;
@@ -482,13 +560,15 @@ static void central_answer(const uint8_t *pl, unsigned len, int64_t ns)
         break;
     case 0x11: /* LL_REJECT_EXT_IND: rejected opcode, error code */
         enc_note("LL_REJECT_EXT_IND", pl, len, ns);
+        if (len >= 2 && pl[1] == 0x03) { enc.data_paused = false; }   /* our LL_ENC_REQ was rejected: the procedure is over */
         break;
     case 0x0d: /* LL_REJECT_IND: error code */
         enc_note("LL_REJECT_IND", pl, len, ns);
+        enc.data_paused = false;   /* only the encryption start answers with LL_REJECT_IND */
         break;
     case 0x06: /* LL_START_ENC_RSP from the peripheral (arrives already decrypted by the model's HW CCM) */
         enc_note("LL_START_ENC_RSP (decrypted by the model, MIC ok)", pl, len, ns);
-        if (enc.state == 4) { enc.state = 5; }
+        if (enc.state == 4) { enc.state = 5; enc.data_paused = false; }
         break;
     case 0x07: case 0x03:
         break; /* LL_UNKNOWN_RSP / others: not handled */
@@ -531,16 +611,23 @@ static uint16_t crc16_xmodem(const uint8_t *d, unsigned n)
     return c;
 }
 
+/* One ATT PDU on the fixed channel 4: L2CAP basic header, then start (LLID 2) and continuation (LLID 1) fragments of at most
+ * air_llmax() octets (Core spec Vol 3 Part A 3.1, Vol 6 Part B 2.4). Up to the ATT MTU in force. */
 static void att_send(const uint8_t *att, unsigned n)
 {
-    uint8_t b[4 + 23];
+    uint8_t b[4 + 517];
+    unsigned mtu = cn.att_mtu ? cn.att_mtu : 23, lim = air_llmax(), off, first = 1;
 
-    if (n > 23) {
+    if (n > mtu || n > 517 || G_N_ELEMENTS(cn.q) - cn.qn < (4 + n + lim - 1) / lim) {
+        if (air_log) { fprintf(air_log, "# C> HARNESS-ERROR ATT PDU of %u octets not sent (MTU %u, queue %u)\n", n, mtu, cn.qn); }
         return;
     }
-    b[0] = n; b[1] = 0; b[2] = 4; b[3] = 0;
+    b[0] = n & 0xff; b[1] = n >> 8; b[2] = 4; b[3] = 0;
     memcpy(b + 4, att, n);
-    central_queue(2, b, 4 + n);
+    for (off = 0; off < 4 + n; off += lim, first = 0) {
+        unsigned c = 4 + n - off < lim ? 4 + n - off : lim;
+        central_queue(first ? 2 : 1, b + off, c);
+    }
 }
 
 static void gc_note(const char *what, const uint8_t *d, unsigned n)
@@ -768,6 +855,7 @@ static void enc_tick(void)
         r[0] = 0x03; memcpy(r + 11, enc_skd_c, 8); memcpy(r + 19, enc_iv_c, 4);
         central_queue(3, r, 23);
         enc.state = 1;
+        enc.data_paused = true;
         if (air_log) { fprintf(air_log, "# C> ENC LL_ENC_REQ with the STK queued at event %u (Rand=0, EDIV=0)\n", cn.events); }
         return;
     }
@@ -785,6 +873,7 @@ static void gc_reset(void)
     enc_reset();
     smp_reset();
     app_reset();
+    ams_link_reset();
 }
 
 /* The glasses' host stack acts as a GATT client toward us (it sent ATT Read By Group Type): we are a bare
@@ -830,9 +919,15 @@ static void central_att(const uint8_t *pl, unsigned len)
         gc_on_att(pl + 4, l2len);
         return;
     }
+    if (ams_on() && ams_att_request(pl + 4, l2len)) { /* OURS_AIR_AMS: the GATT server below answers the glasses' requests */
+        return;
+    }
     if (op == 0x02) { /* Exchange MTU Request -> Response, MTU 23 */
-        uint8_t m[7] = { 3, 0, 4, 0, 0x03, 0x17, 0x00 };
+        unsigned cm = air_client_mtu(), sm = l2len >= 3 ? (unsigned)(pl[5] | (pl[6] << 8)) : 23;
+        uint8_t m[7] = { 3, 0, 4, 0, 0x03, cm & 0xff, cm >> 8 };
         central_queue(2, m, 7);
+        cn.att_mtu = (sm < cm ? sm : cm) < 23 ? 23 : (sm < cm ? sm : cm);
+        if (air_log) { fprintf(air_log, "# C> ATT Exchange MTU Response to the glasses' request (their MTU %u, ours %u): ATT MTU %u\n", sm, cm, cn.att_mtu); }
     } else if (op == 0x04 || op == 0x06 || op == 0x08 || op == 0x0a || op == 0x0c || op == 0x0e || op == 0x10 ||
                op == 0x12 || op == 0x16 || op == 0x18) {
         unsigned h = l2len >= 3 ? pl[5] | (pl[6] << 8) : 0;
@@ -996,11 +1091,13 @@ static struct {
     bool enabled;
     int state;
     uint16_t msgno;
-    uint8_t tx[160]; unsigned txlen, txoff;
+    uint8_t tx[OTA_FRAME_MAX + 8]; unsigned txlen, txoff;   /* room for a whole OTA slice frame (H111) */
+    bool ota_started;            /* OURS_AIR_OTA: the sender was told this connection is ready */
     uint8_t rx[16384]; unsigned rxlen;
     uint8_t P[6], G[6], R[4];
     bool have_g;
     unsigned wait, observe, settle;
+    unsigned past;   /* connection events after observe has ended at 401, so that OURS_AIR_OTA_START can lie later (H111) */
     unsigned started;
     bool mtu_ok;
     bool ackprobe, probe_sent, bondq, bondq_sent, createbond, cb_sent, synctime, reqgen, rg_stat_sent, rg_set_sent, dashupd, du_sent;
@@ -1017,7 +1114,9 @@ static bool app_authed(void) { return app.state >= A_AUTHED; }
 static bool app_cb_done(void) { return app.cb_sent; }
 static void app_mtu_note(unsigned mtu)
 {
-    if (air_log) { fprintf(air_log, "# P> APP ATT Exchange MTU Response: server MTU %u\n", mtu); }
+    unsigned cm = air_client_mtu();
+    cn.att_mtu = (mtu < cm ? mtu : cm) < 23 ? 23 : (mtu < cm ? mtu : cm);
+    if (air_log) { fprintf(air_log, "# P> APP ATT Exchange MTU Response: server MTU %u (client %u, ATT MTU %u)\n", mtu, cm, cn.att_mtu); }
     app.mtu_ok = true;
 }
 static void app_log(const char *dir, const char *what, const uint8_t *d, unsigned n)
@@ -1038,10 +1137,40 @@ static void app_stop(const char *why)
     app.state = A_STOP;
     if (air_log) { fprintf(air_log, "# C> APP stopped: %s (ev=%u)\n", why, cn.events); }
 }
+/* HARNESS H112 (default off): OURS_AIR_APP_SEND=<file>: ordinary app messages the virtual phone sends, once per run, in order.
+ * One per line: <connection events after login> <business, hex> <frame flags, hex> <payload, hex>; '#' starts a comment. The login before it
+ * is the same as always; nothing here answers or changes a check of the glasses. */
+static struct { int st; unsigned n, next, ev; struct { unsigned ev, biz, fl, len; uint8_t pl[900]; } m[16]; } snd;
+static bool app_send_on(void)
+{
+    if (!snd.st) {
+        const char *e = getenv("OURS_AIR_APP_SEND"); FILE *f; char l[2000];
+        snd.st = -1;
+        if (!e || !*e) { return false; }
+        if (!(f = fopen(e, "r"))) { fprintf(stderr, "ours-air: OURS_AIR_APP_SEND: cannot open the file\n"); exit(1); }
+        while (fgets(l, sizeof(l), f)) {
+            char hex[1900]; unsigned k = snd.n, hl;
+            if (l[0] == '#' || l[0] == '\n') { continue; }
+            if (k >= 16 || sscanf(l, "%u %x %x %1899s", &snd.m[k].ev, &snd.m[k].biz, &snd.m[k].fl, hex) != 4 || snd.m[k].biz > 255 || snd.m[k].fl > 1 ||
+                (hl = strlen(hex)) % 2 || hl / 2 > sizeof(snd.m[k].pl) || strspn(hex, "0123456789abcdef") != hl || (k && snd.m[k].ev <= snd.m[k - 1].ev)) {
+                fprintf(stderr, "ours-air: OURS_AIR_APP_SEND: bad line %u\n", k + 1); exit(1);
+            }
+            for (unsigned i = 0; i < hl / 2; i++) { unsigned b; sscanf(hex + 2 * i, "%2x", &b); snd.m[k].pl[i] = b; }
+            snd.m[k].len = hl / 2; snd.n++;
+        }
+        fclose(f); snd.st = 1;
+        fprintf(stderr, "ours-air: %u app messages to send after the login\n", snd.n);
+    }
+    return snd.st > 0;
+}
 /* queue one ordinary frame (type T, no address): AA55 L msgno T business payload CRC */
 static void app_frame(uint8_t type, uint8_t business, const uint8_t *pl, unsigned n, const char *what)
 {
     uint8_t *f = app.tx; uint16_t L = 4 + n, crc;
+    if (app.txlen > app.txoff && (getenv("OURS_AIR_OTA") || app_send_on())) {   /* an OTA slice or a sent message is on its way: a reply the glasses pushed for (sync_time) is skipped, not fatal */
+        if (air_log) { fprintf(air_log, "# C> APP %s not sent: the link is busy with an OTA frame (ev=%u)\n", what, cn.events); }
+        return;
+    }
     if (app.txlen > app.txoff || 6 + L > sizeof(app.tx)) { app_stop("tx buffer busy or frame too large"); return; }
     f[0] = 0xaa; f[1] = 0x55; f[2] = L >> 8; f[3] = L & 0xff; f[4] = app.msgno >> 8; f[5] = app.msgno & 0xff;
     f[6] = type; f[7] = business; memcpy(f + 8, pl, n);
@@ -1101,6 +1230,153 @@ static bool tlv_get(const uint8_t *pl, unsigned n, uint8_t tag, const uint8_t **
     }
     return false;
 }
+/* ===================== OTA sender glue (env OURS_AIR_OTA=<package folder>, default off) =====================
+ * HARNESS H111: the virtual phone sends a firmware package over business 0x09 the way the vendor's phone app does (ours_ota_core.h has
+ * the protocol). It starts once per connection, after the app exchange (and, with OURS_AIR_SMP, the encryption) is done.
+ *   OURS_AIR_OTA=DIR            DIR/OtaFileInfo.json is sent as the type 6 reply, unchanged; slices come from DIR/<Name>
+ *   OURS_AIR_OTA_VERSION=TEXT   type 5 reply {"OtaVersion":TEXT} (required)
+ *   OURS_AIR_OTA_SIZE=N         type 3 query {"OtaSize":N} (required; the package ZIP's byte count)
+ *   OURS_AIR_OTA_MODE=N         type 4 query {"Mode":N} (default 2)
+ *   OURS_AIR_OTA_QUERIES=1,3,4  the opening queries in order (types 1, 2, 3, 4, 11; default 1,3,4)
+ *   OURS_AIR_OTA_START=N        connection events after the authentication before the first query (default 150)
+ *   OURS_AIR_OTA_CUT=N          stop answering once N payload bytes were served (default 0 = never)
+ *   OURS_AIR_OTA_AGAIN=ms       H113: from this virtual time on, send the package once more if the glasses then run another version
+ *   OURS_AIR_OTA_LOG=FILE       one line per event, virtual ms first (also copied into the air log as "# OTA ...")
+ *   OURS_AIR_OTA_SNAP_DIR=DIR   NAND snapshots (ours_nand_export): at the events goto-install, cut, error and post-query, and at the
+ *   OURS_AIR_OTA_SNAP_AT=ms:name,...   virtual times listed (DIR/<name>.nand) */
+void ours_nand_export(const char *path);
+static OtaSender ota;
+static int ota_st;              /* 0 unknown, 1 on, -1 off */
+static FILE *ota_logf_fp;
+static char ota_dir[512], ota_snapdir[512];
+static QEMUTimer *ota_snap_timer;
+static struct { int64_t ms; char name[48]; } ota_snaps[16];
+static unsigned ota_nsnaps, ota_next_snap, ota_start_ev;
+static int64_t ota_ms(void) { return qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL); }
+static void ota_g_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    if (ota_logf_fp) { fprintf(ota_logf_fp, "%" PRId64 "\t%s\n", ota_ms(), line); fflush(ota_logf_fp); }
+    if (air_log) { fprintf(air_log, "# OTA t=%" PRId64 "ms %s\n", ota_ms(), line); }
+}
+static void ota_snapshot(const char *name)
+{
+    char p[700];
+    if (!ota_snapdir[0]) { return; }
+    snprintf(p, sizeof(p), "%s/%s.nand", ota_snapdir, name);
+    ours_nand_export(p);
+    {
+        char l[760]; snprintf(l, sizeof(l), "SNAP NAND exported: %s.nand", name); ota_g_log(NULL, l);
+    }
+}
+static void ota_g_event(void *ctx, const char *what)
+{
+    char n[64]; (void)ctx;
+    snprintf(n, sizeof(n), "%s-%06" PRId64, what, ota_ms());
+    ota_snapshot(n);
+}
+static bool ota_g_send(void *ctx, const uint8_t *pl, unsigned n, const char *what)
+{
+    unsigned len;
+    (void)ctx;
+    if (app.txlen > app.txoff || cn.qn) { return false; }
+    len = ota_frame(app.tx, sizeof(app.tx), app.msgno, 0x00, OTA_BUSINESS, pl, n);
+    if (!len) { ota_g_log(NULL, "HARNESS-ERROR frame build failed"); return true; }
+    app.txlen = len; app.txoff = 0; app.msgno++;
+    app_log("C>", what, app.tx, len);
+    return true;
+}
+static int ota_g_read(void *ctx, const char *name, uint64_t off, unsigned len, uint8_t *buf)
+{
+    char p[700]; FILE *f; int r = -1;
+    (void)ctx;
+    if (!ota_name_ok(name)) { return -1; }
+    snprintf(p, sizeof(p), "%s/%s", ota_dir, name);
+    f = fopen(p, "rb");
+    if (f && !fseeko(f, (off_t)off, SEEK_SET) && fread(buf, 1, len, f) == len) { r = 0; }
+    if (f) { fclose(f); }
+    return r;
+}
+static void ota_snap_cb(void *opaque)
+{
+    (void)opaque;
+    while (ota_next_snap < ota_nsnaps && ota_snaps[ota_next_snap].ms <= ota_ms()) { ota_snapshot(ota_snaps[ota_next_snap++].name); }
+    if (ota_next_snap < ota_nsnaps) { timer_mod(ota_snap_timer, ota_snaps[ota_next_snap].ms); }
+}
+static bool ota_air_on(void)
+{
+    return ota_st > 0;
+}
+/* reads and checks every OURS_AIR_OTA_* variable once, at machine init; a bad value stops the run (exit 1) */
+static void ota_air_init(void)
+{
+    const char *d = getenv("OURS_AIR_OTA"), *v;
+    char err[200] = "", p[600]; FILE *f; long n; char *m;
+    if (!d || !*d) { ota_st = -1; return; }
+#define OTA_BAD(...) do { fprintf(stderr, "ours-air: OURS_AIR_OTA: " __VA_ARGS__); fprintf(stderr, "\n"); exit(1); } while (0)
+    if (!getenv("OURS_AIR_APP")) { OTA_BAD("needs OURS_AIR_APP (the app client authenticates first)"); }
+    snprintf(ota_dir, sizeof(ota_dir), "%s", d);
+    snprintf(p, sizeof(p), "%s/OtaFileInfo.json", d);
+    f = fopen(p, "rb");
+    if (!f) { OTA_BAD("cannot read %s", p); }
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 60000) { OTA_BAD("manifest size %ld out of range", n); }
+    m = g_malloc(n); if (fread(m, 1, n, f) != (size_t)n) { OTA_BAD("short read of the manifest"); } fclose(f);
+    v = getenv("OURS_AIR_OTA_VERSION"); if (!v || !*v || strlen(v) >= sizeof(ota.version) || strchr(v, '"') || strchr(v, '\\')) { OTA_BAD("OURS_AIR_OTA_VERSION missing or not a plain text"); }
+    snprintf(ota.version, sizeof(ota.version), "%s", v);
+    v = getenv("OURS_AIR_OTA_SIZE"); if (!v || !*v) { OTA_BAD("OURS_AIR_OTA_SIZE missing"); } ota.otasize = strtoull(v, NULL, 10);
+    v = getenv("OURS_AIR_OTA_MODE"); ota.mode = v && *v ? atoi(v) : 2;
+    v = getenv("OURS_AIR_OTA_QUERIES"); if (v && *v) { if (strlen(v) >= sizeof(ota.queries)) { OTA_BAD("OURS_AIR_OTA_QUERIES too long"); } snprintf(ota.queries, sizeof(ota.queries), "%s", v); }
+    v = getenv("OURS_AIR_OTA_CUT"); ota.cut = v && *v ? strtoull(v, NULL, 10) : 0;
+    v = getenv("OURS_AIR_OTA_AGAIN"); ota.again = v && *v ? strtoll(v, NULL, 10) : 0; if (ota.again < 0) { OTA_BAD("OURS_AIR_OTA_AGAIN is not a time in ms"); }
+    v = getenv("OURS_AIR_OTA_START"); ota_start_ev = v && *v ? (unsigned)atoi(v) : 150;
+    ota.ctx = NULL; ota.send = ota_g_send; ota.log = ota_g_log; ota.event = ota_g_event; ota.read = ota_g_read;
+    if (ota_setup(&ota, m, (unsigned)n, err, sizeof(err))) { OTA_BAD("%s", err); }
+    g_free(m);
+    for (int i = 0; i < ota.nfiles; i++) {   /* every manifest file must be there with its manifest size */
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", d, ota.files[i].name);
+        if (stat(p, &st) || (uint64_t)st.st_size != ota.files[i].size) { OTA_BAD("package file %s missing or not %" PRIu64 " bytes", ota.files[i].name, ota.files[i].size); }
+    }
+    v = getenv("OURS_AIR_OTA_LOG"); if (v && *v) { ota_logf_fp = fopen(v, "w"); if (!ota_logf_fp) { OTA_BAD("cannot write %s", v); } }
+    v = getenv("OURS_AIR_OTA_SNAP_DIR"); if (v && *v) { snprintf(ota_snapdir, sizeof(ota_snapdir), "%s", v); }
+    v = getenv("OURS_AIR_OTA_SNAP_AT");
+    if (v && *v) {
+        char *s = g_strdup(v), *save = NULL, *t;
+        if (!ota_snapdir[0]) { OTA_BAD("OURS_AIR_OTA_SNAP_AT needs OURS_AIR_OTA_SNAP_DIR"); }
+        for (t = strtok_r(s, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+            char *c = strchr(t, ':'); int64_t ms; const char *nm;
+            if (!c || ota_nsnaps >= G_N_ELEMENTS(ota_snaps)) { OTA_BAD("OURS_AIR_OTA_SNAP_AT entry '%s' (ms:name, at most 16)", t); }
+            *c = 0; ms = strtoll(t, NULL, 10); nm = c + 1;
+            if (ms <= 0 || !ota_name_ok(nm) || strlen(nm) >= sizeof(ota_snaps[0].name) || (ota_nsnaps && ms < ota_snaps[ota_nsnaps - 1].ms)) { OTA_BAD("OURS_AIR_OTA_SNAP_AT entry %" PRId64 ":%s (times ascending, plain names)", ms, nm); }
+            ota_snaps[ota_nsnaps].ms = ms; snprintf(ota_snaps[ota_nsnaps].name, sizeof(ota_snaps[0].name), "%s", nm); ota_nsnaps++;
+        }
+        g_free(s);
+        ota_snap_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, ota_snap_cb, NULL);
+        timer_mod(ota_snap_timer, ota_snaps[0].ms);
+    }
+#undef OTA_BAD
+    ota_st = 1;
+    fprintf(stderr, "ours-air: OTA sender on (HARNESS H111): %d manifest files, version '%s', OtaSize %" PRIu64 ", Mode %d, queries %s, cut %" PRIu64 ", %u timed snapshots\n",
+            ota.nfiles, ota.version, ota.otasize, ota.mode, ota.queries, ota.cut, ota_nsnaps);
+    ota_g_log(NULL, "CONFIG sender armed");
+}
+static void ota_air_rx(const uint8_t *pl, unsigned n)
+{
+    ota_on_payload(&ota, pl, n, ota_ms());
+}
+static void ota_air_tick(void)
+{
+    ota_tick(&ota, ota_ms());
+    /* ready = authenticated, the bond write and (with SMP) the encryption done, and the start delay over */
+    if (app.state == A_DONE) { app.past++; }
+    if (!app.ota_started && app.observe + app.past >= ota_start_ev && (!smp.enabled || enc.state >= 7 || smp.state == S_FAIL || app.observe >= 400)) {
+        app.ota_started = true;
+        ota_link_ready(&ota, ota_ms());
+    }
+    if (app.ota_started) { ota_again_tick(&ota, ota_ms()); }
+}
+
 static void app_on_frame(const uint8_t *f, unsigned total)
 {
     uint8_t T = f[6]; unsigned A = (T >> 1) & 1, sp = (T > 0x7f) ? 4 : 0, bo = 7 + A + sp, H = 4 + A + ((T & 4) ? 4 : 0);
@@ -1135,7 +1411,7 @@ static void app_on_frame(const uint8_t *f, unsigned total)
                 ours_sha256(in, 32, h);
                 if (!memcmp(h, pr, 32)) {
                     if (air_log) { fprintf(air_log, "# P> APP AUTH OUTCOME: the glasses' proof (selector 0x19) MATCHES SHA-256(R' || P || G || S): authentication exchange complete\n"); }
-                    app.state = A_AUTHED; app.observe = 0;
+                    app.state = A_AUTHED; app.observe = 0; app.past = 0;
                 } else {
                     if (air_log) { fprintf(air_log, "# P> APP AUTH OUTCOME: the glasses' proof DIFFERS from our SHA-256(R' || P || G || S)\n"); }
                     app_stop("glasses proof mismatch (we do not retry or alter anything)");
@@ -1164,6 +1440,7 @@ static void app_on_frame(const uint8_t *f, unsigned total)
             app_frame(0x00, 0x0f, b, n, "sync_time reply (business 0x0f, launcher type 5, synthetic time 946684800 UTC + virtual seconds since first reply)");
         }
     }
+    if (business == OTA_BUSINESS && ota_air_on()) { ota_air_rx(pl, pn); }
     if (T & 1) { app_ack((f[4] << 8) | f[5], business); }
 }
 static void app_rx(const uint8_t *d, unsigned n)
@@ -1189,10 +1466,12 @@ static void app_rx(const uint8_t *d, unsigned n)
 }
 static void app_tick(void)
 {
-    if (!app.enabled || app.state == A_STOP || app.state == A_DONE) { return; }
+    if (!app.enabled || app.state == A_STOP || (app.state == A_DONE && !ota_air_on() && !app_send_on())) { return; }
     if (app.txlen > app.txoff) { /* next ATT Write Command chunk (<= 20 bytes at the default MTU 23) */
         if (!cn.qn) {
-            uint8_t r[23]; unsigned c = app.txlen - app.txoff; if (c > 20) { c = 20; }
+            uint8_t r[520]; unsigned w = (cn.att_mtu ? cn.att_mtu : 23) - 3, c = app.txlen - app.txoff;
+            if (cn.dle && air_llmax() > 7 && w > air_llmax() - 7) { w = air_llmax() - 7; }   /* one write = one data PDU (L2CAP 4 + ATT 3 + value) */
+            if (c > w) { c = w; }
             r[0] = 0x52; r[1] = gc.h_data & 0xff; r[2] = gc.h_data >> 8; memcpy(r + 3, app.tx + app.txoff, c);
             att_send(r, 3 + c); app.txoff += c;
         }
@@ -1207,8 +1486,8 @@ static void app_tick(void)
          * MTU-3 (chunk budget). Without it the firmware chunks at 23 value
          * bytes while the default ATT MTU of 23 carries 20 (each notification would lose 3 bytes). We ask for MTU 23, which
          * fits one LL data PDU, so the budget becomes 20. HARNESS ASSUMPTION: client MTU value. */
-        { static const uint8_t rq[3] = { 0x02, 0x17, 0x00 }; att_send(rq, 3); }
-        app_log("C>", "ATT Exchange MTU Request (client MTU 23)", (const uint8_t[]){ 0x02, 0x17, 0x00 }, 3);
+        { const uint8_t rq[3] = { 0x02, air_client_mtu() & 0xff, air_client_mtu() >> 8 }; att_send(rq, 3);
+          app_log("C>", air_client_mtu() == 23 ? "ATT Exchange MTU Request (client MTU 23)" : "ATT Exchange MTU Request (client MTU from OURS_AIR_MTU)", rq, 3); }
         app.state = A_MTU; app.wait = 0;
         return;
     }
@@ -1294,6 +1573,17 @@ static void app_tick(void)
         app.observe++;
         return;
     }
+    if (app_send_on() && snd.next < snd.n && (app.state == A_AUTHED || app.state == A_DONE) && ++snd.ev >= snd.m[snd.next].ev && !cn.qn &&
+        (!smp.enabled || enc.state >= 7 || smp.state == S_FAIL)) {
+        char w[80]; unsigned k = snd.next++;
+        snprintf(w, sizeof(w), "message %u of %u (business 0x%02x) t=%" PRId64 "ms", k + 1, snd.n, snd.m[k].biz, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+        app_frame(snd.m[k].fl, snd.m[k].biz, snd.m[k].pl, snd.m[k].len, w);
+        return;
+    }
+    if (ota_air_on() && (app.state == A_AUTHED || app.state == A_DONE)) {
+        ota_air_tick();
+        if (app.txlen > app.txoff) { return; }
+    }
     if (app.state == A_AUTHED && ++app.observe > 400) {
         app.state = A_DONE;
         if (air_log) { fprintf(air_log, "# C> APP observation after authentication ended (400 events); nothing further is sent\n"); }
@@ -1310,6 +1600,813 @@ static void app_reset(void)
     app.reqgen = getenv("OURS_AIR_APP_REQGEN") != NULL;
     if (getenv("OURS_AIR_APP_SYSLOGREQ")) { app.slreq = (unsigned)atoi(getenv("OURS_AIR_APP_SYSLOGREQ")); if (app.slreq > 2) { app.slreq = 2; } }
     if (getenv("OURS_AIR_APP_DASHUPD")) { app.dashupd = true; app.du_mode = atoi(getenv("OURS_AIR_APP_DASHUPD")); snprintf(app.du_widgets, sizeof(app.du_widgets), "%s", getenv("OURS_AIR_APP_DASHW") ? getenv("OURS_AIR_APP_DASHW") : "1,2,6"); }
+}
+
+/* ===================== AMS peer: a minimal GATT server of the virtual central (env OURS_AIR_AMS=1, default off) =====================
+ * HARNESS ASSUMPTION H109: the virtual central, which stands for the phone,
+ * also offers Apple's Notification Center Service (ANCS) and Media Service (AMS) as a GATT server, so that the glasses' own GATT
+ * client finds them. Sources: Apple's public specifications only (AMS Specification and Appendix, "Updated: 2014-09-17"; ANCS
+ * Specification and Appendix, "Updated: 2014-10-20"; developer.apple.com library archive), for the UUIDs, properties, command and
+ * attribute IDs, the Entity Update and Data Source formats and the 0xA0-0xA3 error codes; the ATT PDU layouts are the Core spec's
+ * (Vol 3 Part F, inferred). Everything else is OURS and synthetic: the handle layout, the player, its tracks and names, every value,
+ * and the choices the specifications leave open (each marked "model choice" below). No vendor material.
+ * With OURS_AIR_AMS unset, empty or "0" nothing here runs: central_att keeps its error answers, nothing is queued or logged.
+ *
+ * Handles (ours): the GATT service 0x0001-0x0004 (Service Changed 0x0003 + CCCD 0x0004; Core spec Vol 3 Part G 7), offered so that a
+ * client that searches for UUID 0x1801 before ANCS finds it (model choice: a phone offers it too);
+ * ANCS 0x0020-0x0028 (Notification Source 0x22 + CCCD 0x23, Control Point 0x25, Data Source 0x27 + CCCD 0x28);
+ * AMS 0x002f-0x0037 (Remote Command 0x31 + CCCD 0x32, Entity Update 0x34 + CCCD 0x35, Entity Attribute 0x37). The handle numbers are
+ * our choice. The server's own PDUs are sized for an ATT MTU of 23 (also when OURS_AIR_MTU raises the MTU the central answers with),
+ * so an Entity Update value carries at most 17 bytes and longer values go out cut, with EntityUpdateFlagTruncated.
+ *
+ * Environment (all read only when OURS_AIR_AMS is on; checked at machine init, a bad value stops the run with exit 1):
+ *   OURS_AIR_AMS_ANCS=0             leave the ANCS service out (default: offered)
+ *   OURS_AIR_AMS_TRACKS=t|a|b|s;... the player's tracks: title|artist|album|duration seconds (at most 8; default: four synthetic tracks)
+ *   OURS_AIR_AMS_APP=<name>         the player's name (default EmuPlayer)
+ *   OURS_AIR_AMS_RC_LIST=0,1,2,...  the supported RemoteCommandIDs (default 0,1,2,3,4; "-" = none)
+ *   OURS_AIR_AMS_RC_ERR=c:hh,...    answer Remote Command c with ATT error 0xhh (failure tests)
+ *   OURS_AIR_AMS_SCRIPT=ms:act[:arg],...  the "phone" side: at virtual ms (applied at the first connection event at or after it):
+ *       play pause toggle next prev volup voldown  (as if done on the phone), track:<i> (0-based), app:<name>, title:<text>,
+ *       rclist:<a/b/c> ("-" = none),
+ *       add:<uid> mod:<uid> rem:<uid>  an ANCS notification with this NotificationUID is added, modified, removed (Notification Source;
+ *       any number, also one used before: that is how the phone "numbers anew"; at most 16 live ones),
+ *       ans:ok | ans:late/<ms> | ans:never | ans:half | ans:err  how Get Notification Attributes is answered from now on: at once, after
+ *       <ms>, written but never answered, only the first Data Source piece, ATT error 0xA2. The values stay the phone's across reconnects; subscriptions do not. */
+#define AMS_MTU 23
+enum { U_ANCS, U_NS, U_CP, U_DS, U_AMS, U_RC, U_EU, U_EA, U_N };
+static const char *const ams_uuid_str[U_N] = {
+    "7905F431-B5CE-4E99-A40F-4B1E122D00D0", "9FBF120D-6301-42D9-8C58-25E699A21DBD", "69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9",
+    "22EAC6E9-24D6-4BB5-BE44-B36ACE7C7BFB", "89D3502B-0F36-433A-8EF4-C502AD55F8DC", "9B3C81D8-57B1-4A8A-B8DF-0E56F7CA51C2",
+    "2F7CABCE-808D-411F-9A0C-BB92BA96C102", "C6B2F38C-23AB-46D8-A6AB-A3A870BBD5D7" };
+enum { K_SVC, K_DECL, K_VAL, K_CCCD };
+/* uuid16 nonzero: a 16-bit UUID (the GATT service rows), else uuid indexes ams_uuid_str; vh_end: DECL value handle, SVC group end;
+ * ancs: the row belongs to the ANCS service (left out with OURS_AIR_AMS_ANCS=0) */
+typedef struct { uint16_t h; uint8_t kind, uuid, props; uint16_t vh_end, uuid16; uint8_t ancs; } AmsAttr;
+enum { H_GATT = 0x01, H_SC = 0x03, H_SC_CCCD = 0x04, H_ANCS = 0x20, H_NS = 0x22, H_NS_CCCD = 0x23, H_CP = 0x25, H_DS = 0x27, H_DS_CCCD = 0x28,
+       H_AMS = 0x2f, H_RC = 0x31, H_RC_CCCD = 0x32, H_EU = 0x34, H_EU_CCCD = 0x35, H_EA = 0x37 };
+/* Properties (Core spec Vol 3 Part G 3.3.1.1, inferred): 0x02 read, 0x08 write, 0x10 notify. Remote Command "writeable, notifiable" and
+ * Entity Update "writeable with response, notifiable" are both 0x18 here (model choice: no write-without-response bit). */
+static const AmsAttr ams_tab[] = {
+    { H_GATT, K_SVC, 0, 0, H_SC_CCCD, 0x1801, 0 },   /* Generic Attribute service, Service Changed: indicate (0x20), never sent here */
+    { 0x02, K_DECL, 0, 0x20, H_SC, 0x2a05, 0 }, { H_SC, K_VAL, 0, 0x20, 0, 0x2a05, 0 }, { H_SC_CCCD, K_CCCD, 0, 0, 0, 0, 0 },
+    { H_ANCS, K_SVC, U_ANCS, 0, H_DS_CCCD, 0, 1 },
+    { 0x21, K_DECL, U_NS, 0x10, H_NS, 0, 1 }, { H_NS, K_VAL, U_NS, 0x10, 0, 0, 1 }, { H_NS_CCCD, K_CCCD, 0, 0, 0, 0, 1 },
+    { 0x24, K_DECL, U_CP, 0x08, H_CP, 0, 1 }, { H_CP, K_VAL, U_CP, 0x08, 0, 0, 1 },
+    { 0x26, K_DECL, U_DS, 0x10, H_DS, 0, 1 }, { H_DS, K_VAL, U_DS, 0x10, 0, 0, 1 }, { H_DS_CCCD, K_CCCD, 0, 0, 0, 0, 1 },
+    { H_AMS, K_SVC, U_AMS, 0, H_EA, 0, 0 },
+    { 0x30, K_DECL, U_RC, 0x18, H_RC, 0, 0 }, { H_RC, K_VAL, U_RC, 0x18, 0, 0, 0 }, { H_RC_CCCD, K_CCCD, 0, 0, 0, 0, 0 },
+    { 0x33, K_DECL, U_EU, 0x18, H_EU, 0, 0 }, { H_EU, K_VAL, U_EU, 0x18, 0, 0, 0 }, { H_EU_CCCD, K_CCCD, 0, 0, 0, 0, 0 },
+    { 0x36, K_DECL, U_EA, 0x0a, H_EA, 0, 0 }, { H_EA, K_VAL, U_EA, 0x0a, 0, 0, 0 },
+};
+#define AMS_NTAB ((unsigned)G_N_ELEMENTS(ams_tab))
+enum { AMS_TRACKS = 8, AMS_TXT = 64, AMS_SCRIPT = 32, AMS_RCN = 16, AMS_SQ = 32 };
+/* AMS entity and attribute IDs (AMS Appendix tables A-2, A-4, A-5, A-8): player 0 (name 0, playback info 1, volume 2), queue 1 (index 0,
+ * count 1, shuffle 2, repeat 3), track 2 (artist 0, album 1, title 2, duration 3). The dirty bits below are ours: entity * 4 + attribute. */
+enum { D_PNAME = 1u << 0, D_PINFO = 1u << 1, D_PVOL = 1u << 2, D_QIDX = 1u << 4, D_QCNT = 1u << 5, D_QSHUF = 1u << 6, D_QREP = 1u << 7,
+       D_TRACK = 0xfu << 8, D_RCLIST = 1u << 12 };
+static const uint8_t ams_attr_count[3] = { 3, 4, 4 };
+typedef struct { int64_t t_ns; char act; int arg; char text[AMS_TXT]; } AmsEv;
+typedef struct { char title[AMS_TXT], artist[AMS_TXT], album[AMS_TXT]; uint32_t dur_ms; } AmsTrack;
+enum { ANT_N = 16, ANT_DS = 192 };   /* live notifications; longest attribute answer */
+enum { ANS_OK, ANS_LATE, ANS_NEVER, ANS_HALF, ANS_ERR };
+static int ams_st;   /* 0 unknown, 1 on, -1 off: from the environment, never from a snapshot */
+static struct {
+    bool inited, with_ancs, playing, announced;
+    AmsTrack tr[AMS_TRACKS]; unsigned ntr, cur;
+    char app[AMS_TXT];
+    int64_t base_ms, t_base_ns;          /* elapsed = base_ms (+ virtual ms since t_base_ns while playing, rate 1.0), at most the duration */
+    unsigned vol16, shuffle, repeat;     /* volume in 1/16 steps */
+    uint8_t rc_list[AMS_RCN]; unsigned rc_n;
+    uint8_t rc_err[256];                 /* 0 = accept, else the ATT error code to answer for that command */
+    AmsEv ev[AMS_SCRIPT]; unsigned nev, next_ev;
+    /* per link */
+    uint16_t cccd_ns, cccd_ds, cccd_rc, cccd_eu, cccd_sc;
+    uint8_t reg[3];                      /* registered attribute bits per entity (Entity Update writes) */
+    uint8_t ea_ent, ea_attr; bool ea_set;
+    uint8_t pw[128]; unsigned pwn; uint16_t pwh; uint8_t pw_err;   /* the prepared (long) write: one handle, offsets in order */
+    CPdu sq[AMS_SQ]; unsigned sqn;       /* the server's PDUs waiting for room in the central's LL queue */
+    unsigned requests, writes, notifies, rc_writes, rc_applied, sq_dropped;
+    uint32_t nt_uid[ANT_N]; unsigned nt_n;                             /* the phone's notifications: kept across links, like the player */
+    unsigned ans_mode; uint32_t ans_ms;
+    uint8_t late[ANT_DS]; unsigned late_n; int64_t late_ns;            /* per link: one answer that waits; a newer one takes its place */
+} ams;
+
+/* one "# AMS ..." comment line in the air log */
+#define ams_log(...) do { if (air_log) { fprintf(air_log, "# AMS "); fprintf(air_log, __VA_ARGS__); fprintf(air_log, "\n"); } } while (0)
+
+static bool ams_on(void)
+{
+    if (!ams_st) {
+        const char *v = getenv("OURS_AIR_AMS");
+        ams_st = (v && *v && strcmp(v, "0")) ? 1 : -1;
+    }
+    return ams_st > 0;
+}
+
+static void ams_uuid_le(unsigned u, uint8_t le[16])
+{
+    const char *s = ams_uuid_str[u < U_N ? u : 0];
+    uint8_t be[16]; unsigned k = 0;
+    for (; *s && k < 32; s++) {
+        int d = (*s >= '0' && *s <= '9') ? *s - '0' : (*s >= 'A' && *s <= 'F') ? *s - 'A' + 10 : (*s >= 'a' && *s <= 'f') ? *s - 'a' + 10 : -1;
+        if (d < 0) { continue; }
+        if (k & 1) { be[k / 2] |= (uint8_t)d; } else { be[k / 2] = (uint8_t)(d << 4); }
+        k++;
+    }
+    for (unsigned i = 0; i < 16; i++) { le[i] = be[15 - i]; }
+}
+
+/* the rows in handle order; the ANCS rows only while ANCS is offered */
+static const AmsAttr *ams_next(const AmsAttr *a)
+{
+    for (a = a ? a + 1 : ams_tab; a < ams_tab + AMS_NTAB; a++) { if (!a->ancs || ams.with_ancs) { return a; } }
+    return NULL;
+}
+#define AMS_EACH(a) for (const AmsAttr *a = ams_next(NULL); a; a = ams_next(a))
+static const AmsAttr *ams_find(unsigned h)
+{
+    AMS_EACH(a) { if (a->h == h) { return a; } }
+    return NULL;
+}
+/* the attribute's type: 16-bit (returned) or 128-bit (returns 0, *u = the UUID index) */
+static unsigned ams_type16(const AmsAttr *a, unsigned *u)
+{
+    *u = a->uuid;
+    return a->kind == K_SVC ? 0x2800 : a->kind == K_DECL ? 0x2803 : a->kind == K_CCCD ? 0x2902 : a->uuid16;
+}
+/* the UUID an attribute carries in its value (service) or names (declaration): 2 or 16 bytes, little-endian */
+static unsigned ams_uuid_bytes(const AmsAttr *a, uint8_t o[16])
+{
+    if (a->uuid16) { o[0] = a->uuid16 & 0xff; o[1] = a->uuid16 >> 8; return 2; }
+    ams_uuid_le(a->uuid, o);
+    return 16;
+}
+static uint16_t *ams_cccd(unsigned h)
+{
+    return h == H_NS_CCCD ? &ams.cccd_ns : h == H_DS_CCCD ? &ams.cccd_ds : h == H_RC_CCCD ? &ams.cccd_rc : h == H_EU_CCCD ? &ams.cccd_eu :
+           h == H_SC_CCCD ? &ams.cccd_sc : NULL;
+}
+
+static uint32_t ams_elapsed_ms(void)
+{
+    int64_t e = ams.base_ms;
+    if (ams.playing) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        if (now > ams.t_base_ns) { e += (now - ams.t_base_ns) / 1000000; }
+    }
+    if (ams.ntr && e > (int64_t)ams.tr[ams.cur].dur_ms) { e = ams.tr[ams.cur].dur_ms; }
+    return e < 0 ? 0 : (uint32_t)e;
+}
+static void ams_set_elapsed(int64_t ms)
+{
+    if (ams.ntr && ms > (int64_t)ams.tr[ams.cur].dur_ms) { ms = ams.tr[ams.cur].dur_ms; }
+    ams.base_ms = ms < 0 ? 0 : ms;
+    ams.t_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+/* The current value of one entity/attribute pair as its UTF-8 string (AMS Appendix A-4, A-5, A-8). Returns the length; 0 = empty. */
+static unsigned ams_value(unsigned ent, unsigned attr, char *o, unsigned cap)
+{
+    const AmsTrack *t = ams.ntr ? &ams.tr[ams.cur] : NULL;
+    int n = 0;
+    if (ent == 0 && attr == 0) { n = snprintf(o, cap, "%s", ams.app); }
+    else if (ent == 0 && attr == 1) {   /* "PlaybackState,PlaybackRate,ElapsedTime"; paused reports rate 0.0 (model choice) */
+        uint32_t e = ams_elapsed_ms();
+        n = snprintf(o, cap, "%u,%s,%u.%03u", ams.playing ? 1u : 0u, ams.playing ? "1.0" : "0.0", e / 1000, e % 1000);
+    } else if (ent == 0 && attr == 2) { n = snprintf(o, cap, "%u.%04u", ams.vol16 / 16, (ams.vol16 % 16) * 625); }
+    else if (ent == 1 && attr == 0) { n = snprintf(o, cap, "%u", ams.cur); }
+    else if (ent == 1 && attr == 1) { n = snprintf(o, cap, "%u", ams.ntr); }
+    else if (ent == 1 && attr == 2) { n = snprintf(o, cap, "%u", ams.shuffle); }
+    else if (ent == 1 && attr == 3) { n = snprintf(o, cap, "%u", ams.repeat); }
+    else if (ent == 2 && t && attr == 0) { n = snprintf(o, cap, "%s", t->artist); }
+    else if (ent == 2 && t && attr == 1) { n = snprintf(o, cap, "%s", t->album); }
+    else if (ent == 2 && t && attr == 2) { n = snprintf(o, cap, "%s", t->title); }
+    else if (ent == 2 && t && attr == 3) { n = snprintf(o, cap, "%u.%03u", t->dur_ms / 1000, t->dur_ms % 1000); }
+    if (n < 0) { n = 0; }
+    return (unsigned)n < cap ? (unsigned)n : cap - 1;
+}
+
+/* ---- the server's output: responses go ahead of waiting notifications; ams_drain moves PDUs into the LL queue while it has room ---- */
+static void ams_put(const uint8_t *att, unsigned n, bool front)
+{
+    CPdu p;
+    if (n > AMS_MTU) { n = AMS_MTU; }
+    p.llid = 2; p.len = (uint8_t)(4 + n);
+    p.data[0] = n; p.data[1] = 0; p.data[2] = 4; p.data[3] = 0;
+    memcpy(p.data + 4, att, n);
+    if (ams.sqn >= AMS_SQ) {
+        ams.sq_dropped++;
+        ams_log("C> server queue full (%u): PDU dropped (opcode 0x%02x)", AMS_SQ, n ? att[0] : 0);
+        return;
+    }
+    if (front) {
+        memmove(&ams.sq[1], &ams.sq[0], ams.sqn * sizeof(ams.sq[0]));
+        ams.sq[0] = p;
+    } else {
+        ams.sq[ams.sqn] = p;
+    }
+    ams.sqn++;
+}
+static void ams_drain(void)
+{
+    while (ams.sqn && cn.qn < G_N_ELEMENTS(cn.q) - 2) {   /* two LL slots stay free for the central's own client (SMP queues two at once) */
+        central_queue(ams.sq[0].llid, ams.sq[0].data, ams.sq[0].len);
+        memmove(&ams.sq[0], &ams.sq[1], (ams.sqn - 1) * sizeof(ams.sq[0]));
+        ams.sqn--;
+    }
+}
+static void ams_error(unsigned op, unsigned h, unsigned code)
+{
+    uint8_t r[5] = { 0x01, (uint8_t)op, h & 0xff, (h >> 8) & 0xff, (uint8_t)code };
+    ams_put(r, 5, true);
+    ams_log("C> Error Response: request 0x%02x handle 0x%04x error 0x%02x", op, h, code);
+}
+static void ams_notify(unsigned h, const uint8_t *v, unsigned vl)
+{
+    uint8_t r[AMS_MTU];
+    if (vl > AMS_MTU - 3) { vl = AMS_MTU - 3; }
+    r[0] = 0x1b; r[1] = h & 0xff; r[2] = h >> 8;
+    memcpy(r + 3, v, vl);
+    ams_put(r, 3 + vl, false);
+    ams.notifies++;
+}
+/* one Entity Update notification: EntityID, AttributeID, EntityUpdateFlags, value (cut at a UTF-8 character boundary to fit, model choice) */
+static void ams_eu_notify(unsigned ent, unsigned attr)
+{
+    char s[AMS_TXT + 16]; uint8_t v[AMS_MTU - 3];
+    unsigned n = ams_value(ent, attr, s, sizeof(s)), room = sizeof(v) - 3, k = n;
+    if (k > room) { k = room; while (k && ((uint8_t)s[k] & 0xc0) == 0x80) { k--; } }
+    v[0] = ent; v[1] = attr; v[2] = k < n ? 1 : 0;   /* EntityUpdateFlagTruncated = 1 << 0 */
+    memcpy(v + 3, s, k);
+    ams_notify(H_EU, v, 3 + k);
+    ams_log("C> notify Entity Update entity %u attr %u flags %u value \"%.*s\"%s", ent, attr, v[2], (int)k, s, k < n ? " (cut)" : "");
+}
+static void ams_rc_list_notify(void)
+{
+    if (!(ams.cccd_rc & 1)) { return; }
+    ams_notify(H_RC, ams.rc_list, ams.rc_n);
+    ams_log("C> notify Remote Command supported list (%u commands)", ams.rc_n);
+}
+/* notifications for every changed pair the glasses registered (track, then queue, then player: model choice), then the supported list */
+static void ams_changed(unsigned dirty)
+{
+    if (ams.cccd_eu & 1) {
+        for (unsigned e = 3; e-- > 0;) {
+            for (unsigned a = 0; a < ams_attr_count[e]; a++) {
+                if ((dirty >> (e * 4 + a)) & 1 && (ams.reg[e] >> a) & 1) { ams_eu_notify(e, a); }
+            }
+        }
+    }
+    if (dirty & D_RCLIST) { ams_rc_list_notify(); }
+}
+static void ams_state_log(const char *why)
+{
+    uint32_t e = ams_elapsed_ms();
+    ams_log("state (%s): app \"%s\" track %u/%u \"%s\" %s elapsed %u.%03u s vol %u/16 shuffle %u repeat %u", why, ams.app, ams.cur, ams.ntr,
+            ams.ntr ? ams.tr[ams.cur].title : "", ams.playing ? "playing" : "paused", e / 1000, e % 1000, ams.vol16, ams.shuffle, ams.repeat);
+}
+
+static const char *const ams_rc_name[14] = { "Play", "Pause", "TogglePlayPause", "NextTrack", "PreviousTrack", "VolumeUp", "VolumeDown",
+    "AdvanceRepeatMode", "AdvanceShuffleMode", "SkipForward", "SkipBackward", "LikeTrack", "DislikeTrack", "BookmarkTrack" };
+/* A player command (RemoteCommandID, AMS Appendix A-1), from the glasses or the script. The effects are the model's (the spec only says a
+ * successful write was forwarded to the player): Previous within the first 3 s goes back a track, later it restarts the track; the skips
+ * move 15 s; volume moves in 1/16 steps; like/dislike/bookmark change nothing. Returns the dirty bits. */
+static unsigned ams_command(unsigned c)
+{
+    unsigned d = 0, e;
+    switch (c) {
+    case 0: if (!ams.playing) { ams_set_elapsed(ams_elapsed_ms()); ams.playing = true; d = D_PINFO; } break;
+    case 1: if (ams.playing) { ams_set_elapsed(ams_elapsed_ms()); ams.playing = false; d = D_PINFO; } break;
+    case 2: ams_set_elapsed(ams_elapsed_ms()); ams.playing = !ams.playing; d = D_PINFO; break;
+    case 3: if (ams.ntr) { ams.cur = (ams.cur + 1) % ams.ntr; } ams_set_elapsed(0); d = D_TRACK | D_PINFO | D_QIDX; break;
+    case 4:
+        e = ams_elapsed_ms();
+        if (e < 3000 && ams.ntr) { ams.cur = (ams.cur + ams.ntr - 1) % ams.ntr; d = D_TRACK | D_QIDX; }
+        ams_set_elapsed(0); d |= D_PINFO;
+        break;
+    case 5: if (ams.vol16 < 16) { ams.vol16++; d = D_PVOL; } break;
+    case 6: if (ams.vol16 > 0) { ams.vol16--; d = D_PVOL; } break;
+    case 7: ams.repeat = (ams.repeat + 1) % 3; d = D_QREP; break;
+    case 8: ams.shuffle = (ams.shuffle + 1) % 3; d = D_QSHUF; break;
+    case 9: ams_set_elapsed((int64_t)ams_elapsed_ms() + 15000); d = D_PINFO; break;
+    case 10: ams_set_elapsed((int64_t)ams_elapsed_ms() - 15000); d = D_PINFO; break;
+    default: break;
+    }
+    return d;
+}
+
+/* ---- Remote Command write (AMS Specification "Remote Command"): one byte, RemoteCommandID ---- */
+static unsigned ams_rc_write(const uint8_t *v, unsigned vl)
+{
+    unsigned c, d;
+    bool listed = false;
+    ams.rc_writes++;
+    if (vl != 1) { ams_log("P> Remote Command write of %u bytes: 0xA1 Invalid Command", vl); return 0xa1; }
+    c = v[0];
+    if (ams.rc_err[c]) { ams_log("P> Remote Command 0x%02x: answered with the scripted error 0x%02x (OURS_AIR_AMS_RC_ERR)", c, ams.rc_err[c]); return ams.rc_err[c]; }
+    if (c >= 14) { ams_log("P> Remote Command 0x%02x is a reserved ID: 0xA1 Invalid Command (model choice)", c); return 0xa1; }
+    for (unsigned i = 0; i < ams.rc_n; i++) { if (ams.rc_list[i] == c) { listed = true; } }
+    if (!listed) {   /* the spec gives no error for this; a successful write does not promise the player acted (model choice: accepted, no effect) */
+        ams_log("P> Remote Command %u %s: not in the supported list, accepted and ignored", c, ams_rc_name[c]);
+        return 0;
+    }
+    d = ams_command(c);
+    ams.rc_applied++;
+    ams_log("P> Remote Command %u %s: accepted", c, ams_rc_name[c]);
+    ams_state_log("remote command");
+    ams_changed(d);
+    return 0;
+}
+
+/* ---- Entity Update write: EntityID then AttributeIDs; needs the Entity Update subscription first (0xA0); the MS then notifies the
+ * current values of the registered pairs (AMS Specification "Entity Update"). A new write for an entity replaces its list (model choice). ---- */
+static unsigned ams_eu_write(const uint8_t *v, unsigned vl)
+{
+    unsigned ent, mask = 0;
+    if (!(ams.cccd_eu & 1)) { ams_log("P> Entity Update write before the Entity Update subscription: 0xA0 Invalid State"); return 0xa0; }
+    if (vl < 2 || v[0] > 2) { ams_log("P> Entity Update write of %u bytes, entity %u: 0xA1 Invalid Command", vl, vl ? v[0] : 0); return 0xa1; }
+    ent = v[0];
+    for (unsigned i = 1; i < vl; i++) {
+        if (v[i] >= ams_attr_count[ent]) { ams_log("P> Entity Update write: attribute %u of entity %u is reserved: 0xA1 Invalid Command", v[i], ent); return 0xa1; }
+        mask |= 1u << v[i];
+    }
+    ams.reg[ent] = (uint8_t)mask;
+    ams_log("P> Entity Update write: entity %u attributes 0x%x registered", ent, mask);
+    for (unsigned i = 1; i < vl; i++) { ams_eu_notify(ent, v[i]); }   /* the initial values, in the order written */
+    return 0;
+}
+
+static unsigned ams_ea_write(const uint8_t *v, unsigned vl)
+{
+    if (!(ams.cccd_eu & 1)) { ams_log("P> Entity Attribute write before the Entity Update subscription: 0xA0 Invalid State"); return 0xa0; }
+    if (vl != 2 || v[0] > 2 || v[1] >= ams_attr_count[v[0]]) { ams_log("P> Entity Attribute write of %u bytes: 0xA1 Invalid Command", vl); return 0xa1; }
+    ams.ea_ent = v[0]; ams.ea_attr = v[1]; ams.ea_set = true;
+    ams_log("P> Entity Attribute write: entity %u attribute %u selected", v[0], v[1]);
+    return 0;
+}
+
+/* ---- the phone's notifications (script add, mod, rem, ans; model choice: one made-up app, texts made from the number) ---- */
+static int ant_find(uint32_t uid) { for (unsigned i = 0; i < ams.nt_n && i < ANT_N; i++) { if (ams.nt_uid[i] == uid) { return (int)i; } } return -1; }
+/* one Notification Source event: EventID, EventFlags, CategoryID (4 = Social), CategoryCount, NotificationUID */
+static void ant_event(unsigned id, unsigned flags, uint32_t uid)
+{
+    uint8_t v[8] = { (uint8_t)id, (uint8_t)flags, 4, (uint8_t)(ams.nt_n > 255 ? 255 : ams.nt_n), uid & 0xff, (uid >> 8) & 0xff, (uid >> 16) & 0xff, uid >> 24 };
+    if (!(ams.cccd_ns & 1)) { ams_log("C> ANCS event %u for UID %u not sent: Notification Source not subscribed", id, uid); return; }
+    ams_notify(H_NS, v, 8);
+    ams_log("C> notify ANCS %s flags 0x%02x UID %u", id == 0 ? "Added" : id == 1 ? "Modified" : "Removed", flags, uid);
+}
+static void ant_script(char act, uint32_t uid)
+{
+    int i = ant_find(uid);
+    if (ams.nt_n > ANT_N) { ams.nt_n = ANT_N; }
+    if (act == '+') { if (i < 0 && ams.nt_n < ANT_N) { ams.nt_uid[ams.nt_n++] = uid; } ant_event(0, 0, uid); }
+    else if (act == '~') { ant_event(1, 0, uid); }
+    else { if (i >= 0) { ams.nt_n--; ams.nt_uid[i] = ams.nt_uid[ams.nt_n]; } ant_event(2, 0, uid); }   /* also for a number that is not live: the glasses' side is what is tested */
+}
+static void ant_ds(const uint8_t *d, unsigned n)   /* in pieces of at most MTU-3 bytes */
+{
+    if (!(ams.cccd_ds & 1)) { ams_log("C> Data Source answer not sent: not subscribed"); return; }
+    for (unsigned o = 0; o < n; o += AMS_MTU - 3) { ams_notify(H_DS, d + o, n - o < AMS_MTU - 3 ? n - o : AMS_MTU - 3); }
+}
+/* Get Notification Attributes: CommandID 0, UID, then attribute IDs (1, 2 and 3 with a 2-byte maximum length). Answer: CommandID, UID, then
+ * ID, length, value in the order asked for. Returns the ATT error, 0 = accepted. */
+static unsigned ant_get(const uint8_t *v, unsigned vl)
+{
+    static const char *const val[8] = { "com.example.chat", NULL, "", "Short test text.", "16", "20000101T120000", "", "" };
+    uint32_t uid = (uint32_t)v[1] | (uint32_t)v[2] << 8 | (uint32_t)v[3] << 16 | (uint32_t)v[4] << 24;
+    uint8_t d[ANT_DS]; unsigned n = 5; char title[24];
+    memcpy(d, v, 5);
+    for (unsigned i = 5; i < vl; ) {
+        unsigned id = v[i++], cap = 0xffff, l; const char *s;
+        if (id > 7) { ams_log("P> ANCS Get Notification Attributes UID %u: attribute %u unknown: 0xA2", uid, id); return 0xa2; }
+        if (id >= 1 && id <= 3) { if (i + 2 > vl) { return 0xa1; } cap = (unsigned)v[i] | (unsigned)v[i + 1] << 8; i += 2; }
+        if (id == 1) { snprintf(title, sizeof(title), "Phone note %u", uid); s = title; } else { s = val[id]; }
+        l = (unsigned)strlen(s); if (l > cap) { l = cap; }
+        if (n + 3 + l > sizeof(d)) { return 0xa2; }
+        d[n++] = (uint8_t)id; d[n++] = l & 0xff; d[n++] = l >> 8; memcpy(d + n, s, l); n += l;
+    }
+    ams_log("P> ANCS Get Notification Attributes UID %u: answer %s, %u bytes", uid, ams.ans_mode == ANS_OK ? "at once" : ams.ans_mode == ANS_LATE ? "late" :
+            ams.ans_mode == ANS_NEVER ? "never" : ams.ans_mode == ANS_HALF ? "cut after the first piece" : "error 0xA2", n);
+    switch (ams.ans_mode) {
+    case ANS_OK: ant_ds(d, n); break;
+    case ANS_LATE: memcpy(ams.late, d, n); ams.late_n = n; ams.late_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + (int64_t)ams.ans_ms * 1000000; break;
+    case ANS_HALF: ant_ds(d, n < AMS_MTU - 3 ? n : AMS_MTU - 3); break;
+    case ANS_ERR: return 0xa2;
+    default: break;
+    }
+    return 0;
+}
+
+/* ---- ANCS Control Point (ANCS Specification "Control Point"): the model has no iOS notifications, so a notification UID never refers
+ * to an existing object (0xA2); Get App Attributes answers on the Data Source with every requested attribute empty (length 0). ---- */
+static unsigned ams_cp_write(const uint8_t *v, unsigned vl)
+{
+    const uint8_t *nul;
+    uint8_t ds[AMS_TXT + 2 + 3 * 8];
+    unsigned n, na;
+    if (!vl) { ams_log("P> ANCS Control Point: empty write: 0xA1 Invalid command"); return 0xa1; }
+    switch (v[0]) {
+    case 0: case 2:
+        if (vl < (v[0] ? 6u : 5u)) { ams_log("P> ANCS Control Point command %u of %u bytes: 0xA1 Invalid command", v[0], vl); return 0xa1; }
+        if (!v[0] && ant_find((uint32_t)v[1] | (uint32_t)v[2] << 8 | (uint32_t)v[3] << 16 | (uint32_t)v[4] << 24) >= 0) { return ant_get(v, vl); }
+        ams_log("P> ANCS Control Point command %u for notification UID 0x%08x: 0xA2 Invalid parameter (no such notification)",
+                v[0], (unsigned)v[1] | (unsigned)v[2] << 8 | (unsigned)v[3] << 16 | (unsigned)v[4] << 24);
+        return 0xa2;
+    case 1:
+        nul = memchr(v + 1, 0, vl - 1);
+        if (!nul) { ams_log("P> ANCS Get App Attributes without a NULL-terminated AppIdentifier: 0xA1 Invalid command"); return 0xa1; }
+        n = (unsigned)(nul - v);   /* CommandID + AppIdentifier, without the NUL */
+        na = vl - n - 1;
+        if (n > AMS_TXT || na > 8) { ams_log("P> ANCS Get App Attributes: identifier of %u bytes or %u attributes, more than the model takes: 0xA1", n - 1, na); return 0xa1; }
+        memcpy(ds, v, n + 1);
+        for (unsigned i = 0; i < na; i++) { ds[n + 1 + 3 * i] = v[n + 1 + i]; ds[n + 2 + 3 * i] = 0; ds[n + 3 + 3 * i] = 0; }
+        ams_log("P> ANCS Get App Attributes \"%.*s\", %u attributes: accepted; Data Source answer with every attribute empty%s", (int)(n - 1), (const char *)v + 1, na,
+                (ams.cccd_ds & 1) ? "" : " (not sent: Data Source not subscribed)");
+        if (ams.cccd_ds & 1) {   /* split into notifications of at most MTU-3 bytes (the spec: fragments when larger than the MTU) */
+            unsigned tot = n + 1 + 3 * na;
+            for (unsigned o = 0; o < tot; o += AMS_MTU - 3) {
+                ams_notify(H_DS, ds + o, tot - o < AMS_MTU - 3 ? tot - o : AMS_MTU - 3);
+            }
+        }
+        return 0;
+    default:
+        ams_log("P> ANCS Control Point command %u: 0xA0 Unknown command", v[0]);
+        return 0xa0;
+    }
+}
+
+/* a write (Request or Command) to handle h: 0 or the ATT error code */
+static unsigned ams_write(unsigned h, const uint8_t *v, unsigned vl)
+{
+    const AmsAttr *a = ams_find(h);
+    uint16_t *c;
+    ams.writes++;
+    if (!a) { return 0x01; }
+    if (a->kind == K_CCCD && (c = ams_cccd(h))) {
+        uint16_t old = *c;
+        if (vl != 2) { return 0x0d; }
+        *c = lduw_le_p(v);
+        ams_log("P> CCCD 0x%04x = 0x%04x (%s)", h, *c, h == H_NS_CCCD ? "ANCS Notification Source" : h == H_DS_CCCD ? "ANCS Data Source" :
+                h == H_RC_CCCD ? "AMS Remote Command" : h == H_EU_CCCD ? "AMS Entity Update" : "GATT Service Changed");
+        if (h == H_NS_CCCD && (*c & 1) && !(old & 1)) {
+            ams_log("C> ANCS session starts; %u live notifications", ams.nt_n);
+            for (unsigned i = 0; i < ams.nt_n && i < ANT_N; i++) { ant_event(0, 0x04, ams.nt_uid[i]); }   /* EventFlagPreExisting */
+        }
+        if (h == H_RC_CCCD && (*c & 1) && !(old & 1)) { ams_rc_list_notify(); }   /* model choice: the list on subscribe (the spec: on change) */
+        if (h == H_EU_CCCD && !(*c & 1)) { memset(ams.reg, 0, sizeof(ams.reg)); ams.ea_set = false; }
+        return 0;
+    }
+    if (a->kind == K_VAL && h == H_RC) { return ams_rc_write(v, vl); }
+    if (a->kind == K_VAL && h == H_EU) { return ams_eu_write(v, vl); }
+    if (a->kind == K_VAL && h == H_EA) { return ams_ea_write(v, vl); }
+    if (a->kind == K_VAL && h == H_CP) { return ams_cp_write(v, vl); }
+    return 0x03;
+}
+
+/* an attribute's value for reads: its length, or minus the ATT error */
+static int ams_read_value(const AmsAttr *a, uint8_t *o, unsigned cap)
+{
+    uint16_t *c;
+    if (cap < 19) { return -0x0e; }
+    if (a->kind == K_SVC) { return (int)ams_uuid_bytes(a, o); }
+    if (a->kind == K_DECL) { o[0] = a->props; o[1] = a->vh_end & 0xff; o[2] = a->vh_end >> 8; return 3 + (int)ams_uuid_bytes(a, o + 3); }
+    if (a->kind == K_CCCD && (c = ams_cccd(a->h))) { o[0] = *c & 0xff; o[1] = *c >> 8; return 2; }
+    if (a->kind == K_VAL && a->h == H_EA) {   /* the selected pair's whole value (AMS "Entity Attribute") */
+        char s[AMS_TXT + 16]; unsigned n;
+        if (!(ams.cccd_eu & 1)) { return -0xa0; }
+        if (!ams.ea_set) { return -0xa2; }
+        n = ams_value(ams.ea_ent, ams.ea_attr, s, sizeof(s));
+        if (!n) { return -0xa2; }
+        if (n > cap) { n = cap; }
+        memcpy(o, s, n);
+        return (int)n;
+    }
+    return -0x02;
+}
+
+static bool ams_range(const uint8_t *a, unsigned *s, unsigned *e)
+{
+    *s = lduw_le_p(a + 1); *e = lduw_le_p(a + 3);
+    if (!*s || *s > *e) { ams_error(a[0], *s, 0x01); return false; }
+    return true;
+}
+
+/* One ATT request from the glasses' GATT client (a = opcode first, n bytes). True when handled here. */
+static bool ams_att_request(const uint8_t *a, unsigned n)
+{
+    uint8_t r[AMS_MTU], v[AMS_TXT + 16];
+    unsigned op = a[0], s, e, o = 2, el = 0, h, u, t16, want16 = 0, err;
+    const AmsAttr *x;
+    int vl;
+    bool want128 = false;
+    uint8_t want_uuid[16];
+
+    if (op != 0x04 && op != 0x06 && op != 0x08 && op != 0x0a && op != 0x0c && op != 0x0e && op != 0x10 && op != 0x12 &&
+        op != 0x16 && op != 0x18 && op != 0x20 && op != 0x52) {
+        return false;   /* MTU (0x02) and everything else: the central's existing answers */
+    }
+    if (!ams.inited) { return false; }
+    ams.requests++;
+    switch (op) {
+    case 0x10: case 0x08:   /* Read By Group Type / Read By Type: start, end, type (2 or 16 bytes) */
+        if (n != 7 && n != 21) { ams_error(op, 0, 0x04); return true; }
+        if (!ams_range(a, &s, &e)) { return true; }
+        if (n == 7) { want16 = lduw_le_p(a + 5); } else { want128 = true; memcpy(want_uuid, a + 5, 16); }
+        if (op == 0x10 && !(want16 == 0x2800 || want16 == 0x2801)) { ams_error(op, s, 0x10); return true; }
+        r[0] = op + 1;
+        for (x = ams_next(NULL); x; x = ams_next(x)) {
+            uint8_t u128[16];
+            if (x->h < s || x->h > e) { continue; }
+            t16 = ams_type16(x, &u);
+            if (want128) {
+                if (t16) { continue; }
+                ams_uuid_le(u, u128);
+                if (memcmp(u128, want_uuid, 16)) { continue; }
+            } else if (t16 != want16) { continue; }
+            vl = ams_read_value(x, v, sizeof(v));
+            if (vl < 0) { if (o == 2) { ams_error(op, x->h, (unsigned)-vl); return true; } break; }
+            if (vl > AMS_MTU - (op == 0x10 ? 6 : 4)) { vl = AMS_MTU - (op == 0x10 ? 6 : 4); }
+            h = (unsigned)vl + (op == 0x10 ? 4 : 2);
+            if (!el) { el = h; } else if (h != el) { break; }
+            if (o + el > AMS_MTU) { break; }
+            r[o] = x->h & 0xff; r[o + 1] = x->h >> 8;
+            if (op == 0x10) { r[o + 2] = x->vh_end & 0xff; r[o + 3] = x->vh_end >> 8; memcpy(r + o + 4, v, vl); }
+            else { memcpy(r + o + 2, v, vl); }
+            o += el;
+        }
+        if (o == 2) { ams_error(op, s, 0x0a); return true; }
+        r[1] = el;
+        ams_put(r, o, true);
+        ams_log("C> %s 0x%04x-0x%04x type %s: %u bytes", op == 0x10 ? "Read By Group Type" : "Read By Type", s, e,
+                want128 ? "128-bit" : (want16 == 0x2800 ? "2800" : want16 == 0x2803 ? "2803" : "other16"), o);
+        return true;
+    case 0x04:   /* Find Information: start, end */
+        if (n != 5) { ams_error(op, 0, 0x04); return true; }
+        if (!ams_range(a, &s, &e)) { return true; }
+        r[0] = 0x05;
+        for (x = ams_next(NULL); x; x = ams_next(x)) {
+            unsigned fmt;
+            if (x->h < s || x->h > e) { continue; }
+            t16 = ams_type16(x, &u);
+            fmt = t16 ? 1 : 2;
+            if (!el) { el = fmt; } else if (fmt != el) { break; }
+            if (o + (fmt == 1 ? 4 : 18) > AMS_MTU) { break; }
+            r[o] = x->h & 0xff; r[o + 1] = x->h >> 8;
+            if (fmt == 1) { r[o + 2] = t16 & 0xff; r[o + 3] = t16 >> 8; o += 4; } else { ams_uuid_le(u, r + o + 2); o += 18; }
+        }
+        if (o == 2) { ams_error(op, s, 0x0a); return true; }
+        r[1] = el;
+        ams_put(r, o, true);
+        ams_log("C> Find Information 0x%04x-0x%04x: format %u, %u bytes", s, e, el, o);
+        return true;
+    case 0x06:   /* Find By Type Value: start, end, type, value; only primary services are searched */
+        if (n < 7) { ams_error(op, 0, 0x04); return true; }
+        if (!ams_range(a, &s, &e)) { return true; }
+        r[0] = 0x07; o = 1;
+        if (lduw_le_p(a + 5) == 0x2800 && (n == 7 + 16 || n == 7 + 2)) {
+            for (x = ams_next(NULL); x; x = ams_next(x)) {
+                uint8_t ub[16];
+                if (x->kind != K_SVC || x->h < s || x->h > e) { continue; }
+                if (ams_uuid_bytes(x, ub) != n - 7 || memcmp(ub, a + 7, n - 7) || o + 4 > AMS_MTU) { continue; }
+                r[o] = x->h & 0xff; r[o + 1] = x->h >> 8; r[o + 2] = x->vh_end & 0xff; r[o + 3] = x->vh_end >> 8; o += 4;
+            }
+        }
+        if (o == 1) { ams_error(op, s, 0x0a); return true; }
+        ams_put(r, o, true);
+        ams_log("C> Find By Type Value 0x%04x-0x%04x: %u services", s, e, (o - 1) / 4);
+        return true;
+    case 0x0a: case 0x0c:   /* Read / Read Blob */
+        if (n != (op == 0x0a ? 3u : 5u)) { ams_error(op, 0, 0x04); return true; }
+        h = lduw_le_p(a + 1);
+        x = ams_find(h);
+        if (!x) { ams_error(op, h, 0x01); return true; }
+        vl = ams_read_value(x, v, sizeof(v));
+        if (vl < 0) { ams_error(op, h, (unsigned)-vl); return true; }
+        s = op == 0x0c ? lduw_le_p(a + 3) : 0;
+        if (s > (unsigned)vl) { ams_error(op, h, 0x07); return true; }
+        r[0] = op + 1;
+        o = (unsigned)vl - s > AMS_MTU - 1 ? AMS_MTU - 1 : (unsigned)vl - s;
+        memcpy(r + 1, v + s, o);
+        ams_put(r, 1 + o, true);
+        ams_log("C> %s 0x%04x offset %u: %u bytes", op == 0x0a ? "Read" : "Read Blob", h, s, o);
+        return true;
+    case 0x12: case 0x52:   /* Write Request / Write Command: handle, value */
+        if (n < 3) { if (op == 0x12) { ams_error(op, 0, 0x04); } return true; }
+        h = lduw_le_p(a + 1);
+        err = ams_write(h, a + 3, n - 3);
+        if (op == 0x52) {
+            if (err) { ams_log("P> Write Command to 0x%04x refused (0x%02x), no answer", h, err); }
+            return true;
+        }
+        if (err) { ams_error(op, h, err); return true; }
+        r[0] = 0x13;
+        ams_put(r, 1, true);
+        ams_log("C> Write Response 0x%04x", h);
+        return true;
+    case 0x16:   /* Prepare Write: handle, offset, part. Queued here and written at Execute Write (a client writes the ANCS
+                  * Control Point this way when a command is longer than MTU-3). One handle per queue, parts in offset order (model choice). */
+        if (n < 5) { ams_error(op, 0, 0x04); return true; }
+        h = lduw_le_p(a + 1); s = lduw_le_p(a + 3);
+        x = ams_find(h);
+        if (!x) { ams_error(op, h, 0x01); return true; }
+        if (x->kind != K_VAL || !(x->props & 0x08)) { ams_error(op, h, 0x03); return true; }
+        if ((ams.pwn && h != ams.pwh) || ams.pwn + (n - 5) > sizeof(ams.pw)) { ams_error(op, h, 0x09); return true; }
+        if (s != ams.pwn && !ams.pw_err) { ams.pw_err = 0x07; }   /* reported at Execute Write, with the handle */
+        if (!ams.pwn) { ams.pwh = h; }
+        memcpy(ams.pw + ams.pwn, a + 5, n - 5); ams.pwn += n - 5;
+        memcpy(r, a, n > AMS_MTU ? AMS_MTU : n); r[0] = 0x17;
+        ams_put(r, n > AMS_MTU ? AMS_MTU : n, true);
+        ams_log("C> Prepare Write Response 0x%04x offset %u, %u bytes queued", h, s, ams.pwn);
+        return true;
+    case 0x18:   /* Execute Write: flags 1 writes the queue, 0 cancels it */
+        if (n != 2) { ams_error(op, 0, 0x04); return true; }
+        h = ams.pwh;
+        err = 0;
+        if (a[1] == 0x01 && ams.pwn) {
+            err = ams.pw_err ? ams.pw_err : ams_write(h, ams.pw, ams.pwn);
+            ams_log("P> Execute Write 0x%04x, %u bytes: %s", h, ams.pwn, err ? "refused" : "written");
+        } else if (a[1] > 0x01) {
+            err = 0x04;
+        }
+        ams.pwn = 0; ams.pwh = 0; ams.pw_err = 0;
+        if (err) { ams_error(op, h, err); return true; }
+        r[0] = 0x19;
+        ams_put(r, 1, true);
+        ams_log("C> Execute Write Response");
+        return true;
+    default:   /* Read Multiple, Read Multiple Variable */
+        ams_error(op, n >= 3 ? lduw_le_p(a + 1) : 0, 0x06);
+        return true;
+    }
+}
+
+/* ---- the script, the tracks and the switches (parsed at machine init; also by the host test) ---- */
+static bool ams_parse_list(const char *s, uint8_t *list, unsigned *n, char sep)
+{
+    *n = 0;
+    if (!strcmp(s, "-")) { return true; }
+    while (*s) {
+        char *end; unsigned long c = strtoul(s, &end, 10);
+        if (end == s || c > 255 || *n >= AMS_RCN) { return false; }
+        list[(*n)++] = (uint8_t)c;
+        s = end;
+        if (*s == sep) { s++; if (!*s) { return false; } } else if (*s) { return false; }
+    }
+    return true;
+}
+static bool ams_parse_tracks(const char *s)
+{
+    char buf[1024], *save = NULL, *t;
+    if (strlen(s) >= sizeof(buf)) { return false; }
+    snprintf(buf, sizeof(buf), "%s", s);
+    ams.ntr = 0;
+    for (t = strtok_r(buf, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+        char *f[4], *save2 = NULL, *p; unsigned k = 0; double d; char *end;
+        for (p = strtok_r(t, "|", &save2); p && k < 4; p = strtok_r(NULL, "|", &save2)) { f[k++] = p; }
+        if (k != 4 || p || ams.ntr >= AMS_TRACKS) { return false; }
+        for (k = 0; k < 3; k++) { if (strlen(f[k]) >= AMS_TXT) { return false; } }
+        d = strtod(f[3], &end);
+        if (end == f[3] || *end || !(d > 0) || d > 86400) { return false; }
+        snprintf(ams.tr[ams.ntr].title, AMS_TXT, "%s", f[0]);
+        snprintf(ams.tr[ams.ntr].artist, AMS_TXT, "%s", f[1]);
+        snprintf(ams.tr[ams.ntr].album, AMS_TXT, "%s", f[2]);
+        ams.tr[ams.ntr].dur_ms = (uint32_t)(d * 1000 + 0.5);
+        ams.ntr++;
+    }
+    return ams.ntr > 0;
+}
+static bool ams_parse_script(const char *s)
+{
+    char buf[2048], *save = NULL, *t;
+    if (strlen(s) >= sizeof(buf)) { return false; }
+    snprintf(buf, sizeof(buf), "%s", s);
+    ams.nev = 0;
+    for (t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+        char *end, *act, *arg; unsigned long ms = strtoul(t, &end, 10); AmsEv *ev;
+        static const struct { const char *name; char act; } acts[] = {
+            { "play", 'p' }, { "pause", 's' }, { "toggle", 'g' }, { "next", 'n' }, { "prev", 'b' }, { "volup", 'u' }, { "voldown", 'd' },
+            { "track", 't' }, { "app", 'a' }, { "title", 'T' }, { "rclist", 'r' }, { "add", '+' }, { "mod", '~' }, { "rem", '-' }, { "ans", 'A' } };
+        unsigned i;
+        if (end == t || *end != ':' || ams.nev >= AMS_SCRIPT || ms > 100000000ul) { return false; }
+        act = end + 1;
+        arg = strchr(act, ':');
+        if (arg) { *arg++ = 0; }
+        for (i = 0; i < G_N_ELEMENTS(acts) && strcmp(acts[i].name, act); i++) { }
+        if (i == G_N_ELEMENTS(acts)) { return false; }
+        ev = &ams.ev[ams.nev];
+        memset(ev, 0, sizeof(*ev));
+        ev->t_ns = (int64_t)ms * 1000000; ev->act = acts[i].act;
+        if (ams.nev && ev->t_ns < ams.ev[ams.nev - 1].t_ns) { return false; }   /* in time order */
+        if (strchr("tTar+~-A", ev->act)) {
+            if (!arg || !*arg || strlen(arg) >= AMS_TXT) { return false; }
+            snprintf(ev->text, AMS_TXT, "%s", arg);
+            if (ev->act == 't') { ev->arg = atoi(arg); if (ev->arg < 0 || (unsigned)ev->arg >= ams.ntr) { return false; } }
+            if (strchr("+~-", ev->act)) {
+                unsigned long long u = strtoull(arg, &end, 10);
+                if (arg[0] < '0' || arg[0] > '9' || *end || u > 0xffffffffull) { return false; }
+                ev->arg = (int)(uint32_t)u;
+            }
+            if (ev->act == 'A') {
+                unsigned long w = 0;
+                if (!strncmp(arg, "late/", 5)) { w = strtoul(arg + 5, &end, 10); if (arg[5] < '0' || arg[5] > '9' || *end || !w || w > 600000) { return false; } ev->arg = ANS_LATE | (int)(w << 4); }
+                else if (!strcmp(arg, "ok")) { ev->arg = ANS_OK; } else if (!strcmp(arg, "never")) { ev->arg = ANS_NEVER; }
+                else if (!strcmp(arg, "half")) { ev->arg = ANS_HALF; } else if (!strcmp(arg, "err")) { ev->arg = ANS_ERR; } else { return false; }
+            }
+            if (ev->act == 'r') { uint8_t l[AMS_RCN]; unsigned ln; if (!ams_parse_list(arg, l, &ln, '/')) { return false; } }
+        } else if (arg) { return false; }
+        ams.nev++;
+    }
+    return true;
+}
+/* Reads every OURS_AIR_AMS_* variable. False (with *bad = the variable's name) on a value the model cannot use. */
+static bool ams_init(const char **bad)
+{
+    const char *v;
+    static const char *const def_tracks =
+        "Emu Song One|Ours Band|Test Album|215;Second Tune|Ours Band|Test Album|187.5;"
+        "Caf\xc3\xa9 Lune|Another Artist|Other Record|242;A Very Long Song Title For Truncation|Ours Band|Long Names Collection|301.25";
+    memset(&ams, 0, sizeof(ams));
+    ams.inited = true; ams.playing = true; ams.vol16 = 8;
+    v = getenv("OURS_AIR_AMS_ANCS");
+    ams.with_ancs = !(v && !strcmp(v, "0"));
+    if (v && *v && strcmp(v, "0") && strcmp(v, "1")) { *bad = "OURS_AIR_AMS_ANCS"; return false; }
+    v = getenv("OURS_AIR_AMS_TRACKS");
+    if (!ams_parse_tracks(v && *v ? v : def_tracks)) { *bad = "OURS_AIR_AMS_TRACKS"; return false; }
+    v = getenv("OURS_AIR_AMS_APP");
+    if (v && strlen(v) >= AMS_TXT) { *bad = "OURS_AIR_AMS_APP"; return false; }
+    snprintf(ams.app, AMS_TXT, "%s", v && *v ? v : "EmuPlayer");
+    v = getenv("OURS_AIR_AMS_RC_LIST");
+    if (!ams_parse_list(v && *v ? v : "0,1,2,3,4", ams.rc_list, &ams.rc_n, ',')) { *bad = "OURS_AIR_AMS_RC_LIST"; return false; }
+    v = getenv("OURS_AIR_AMS_RC_ERR");
+    if (v && *v) {   /* c:hh pairs */
+        char buf[256], *save = NULL, *t;
+        if (strlen(v) >= sizeof(buf)) { *bad = "OURS_AIR_AMS_RC_ERR"; return false; }
+        snprintf(buf, sizeof(buf), "%s", v);
+        for (t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+            char *end; unsigned long c = strtoul(t, &end, 10), code;
+            if (end == t || *end != ':' || c > 255) { *bad = "OURS_AIR_AMS_RC_ERR"; return false; }
+            code = strtoul(end + 1, &end, 16);
+            if (*end || !code || code > 255) { *bad = "OURS_AIR_AMS_RC_ERR"; return false; }
+            ams.rc_err[c] = (uint8_t)code;
+        }
+    }
+    v = getenv("OURS_AIR_AMS_SCRIPT");
+    if (v && *v && !ams_parse_script(v)) { *bad = "OURS_AIR_AMS_SCRIPT"; return false; }
+    ams.t_base_ns = 0; ams.base_ms = 0;
+    return true;
+}
+/* a new link: the subscriptions and registrations are per link (model choice: a reconnect starts with every CCCD off) */
+static void ams_link_reset(void)
+{
+    if (!ams_on() || !ams.inited) { return; }
+    ams.cccd_ns = ams.cccd_ds = ams.cccd_rc = ams.cccd_eu = ams.cccd_sc = 0;
+    memset(ams.reg, 0, sizeof(ams.reg));
+    ams.late_n = 0;
+    ams.ea_set = false; ams.sqn = 0; ams.pwn = 0; ams.pwh = 0; ams.pw_err = 0;
+}
+static void ams_script_apply(const AmsEv *ev)
+{
+    unsigned d = 0;
+    if (strchr("+~-A", ev->act)) {   /* the notifications: nothing of the player changes */
+        ams_log("C> script t=%" PRId64 " ms: %s %s (the phone side)", ev->t_ns / 1000000, ev->act == '+' ? "add" : ev->act == '~' ? "mod" : ev->act == '-' ? "rem" : "ans", ev->text);
+        if (ev->act == 'A') { ams.ans_mode = (unsigned)ev->arg & 15u; ams.ans_ms = (uint32_t)ev->arg >> 4; } else { ant_script(ev->act, (uint32_t)ev->arg); }
+        return;
+    }
+    switch (ev->act) {
+    case 'p': d = ams_command(0); break;
+    case 's': d = ams_command(1); break;
+    case 'g': d = ams_command(2); break;
+    case 'n': d = ams_command(3); break;
+    case 'b': d = ams_command(4); break;
+    case 'u': d = ams_command(5); break;
+    case 'd': d = ams_command(6); break;
+    case 't': ams.cur = (unsigned)ev->arg < ams.ntr ? (unsigned)ev->arg : 0; ams_set_elapsed(0); d = D_TRACK | D_PINFO | D_QIDX; break;
+    case 'a': snprintf(ams.app, AMS_TXT, "%s", ev->text); d = D_PNAME | D_PINFO | D_RCLIST; break;   /* an app change re-sends the list (model choice) */
+    case 'T': if (ams.ntr) { snprintf(ams.tr[ams.cur].title, AMS_TXT, "%s", ev->text); } d = D_TRACK & (1u << (8 + 2)); break;
+    case 'r': (void)ams_parse_list(ev->text, ams.rc_list, &ams.rc_n, '/'); d = D_RCLIST; break;
+    default: break;
+    }
+    ams_log("C> script t=%" PRId64 " ms: %s%s%s (the phone side)", ev->t_ns / 1000000,
+            ev->act == 'p' ? "play" : ev->act == 's' ? "pause" : ev->act == 'g' ? "toggle" : ev->act == 'n' ? "next" : ev->act == 'b' ? "prev" :
+            ev->act == 'u' ? "volup" : ev->act == 'd' ? "voldown" : ev->act == 't' ? "track" : ev->act == 'a' ? "app" : ev->act == 'T' ? "title" : "rclist",
+            ev->text[0] ? " " : "", ev->text);
+    ams_state_log("script");
+    ams_changed(d);
+}
+/* once per connection event, after the central's own clients: due script events, then the waiting server PDUs */
+static void ams_tick(int64_t now_ns)
+{
+    if (!ams_on() || !ams.inited) { return; }
+    if (!ams.announced) {
+        ams.announced = true;
+        ams_log("server on (HARNESS ASSUMPTION H109): GATT 0x0001-0x0004 (Service Changed 0x0003); %sAMS 0x002f-0x0037 (Remote Command 0x0031, Entity Update 0x0034, Entity Attribute 0x0037); "
+                "%u tracks, %u supported commands, %u script events", ams.with_ancs ? "ANCS 0x0020-0x0028 (NS 0x0022, CP 0x0025, DS 0x0027); " : "ANCS left out; ",
+                ams.ntr, ams.rc_n, ams.nev);
+        ams_state_log("start");
+    }
+    while (ams.next_ev < ams.nev && ams.ev[ams.next_ev].t_ns <= now_ns) { ams_script_apply(&ams.ev[ams.next_ev++]); }
+    if (ams.late_n && now_ns >= ams.late_ns) { unsigned n = ams.late_n; ams.late_n = 0; ams_log("C> the late answer goes out"); ant_ds(ams.late, n <= ANT_DS ? n : ANT_DS); }
+    ams_drain();
 }
 
 /* OURS_AIR_DROP=<n>: after n connection events the virtual central goes silent (no PDU at all), to exercise the stock
@@ -1339,7 +2436,7 @@ bool ours_air_conn_event(uint8_t *em, size_t sz, uint32_t et_off, unsigned idx, 
                          uint32_t slot, uint32_t fine, int64_t now_ns)
 {
     uint32_t e = et_off + 0x10 * idx, cs, a, d, hdr, len, pp;
-    uint8_t pdu[3 + 40 + 4];   /* the longest queued PDU (40) plus the 4 MIC bytes that the HW-CCM model appends */
+    uint8_t pdu[3 + 255 + 4];  /* the longest PDU (251 payload, 255 with MIC) plus slack */
     unsigned llid, ch;
 
     if (!cn.active) {
@@ -1406,13 +2503,13 @@ bool ours_air_conn_event(uint8_t *em, size_t sz, uint32_t et_off, unsigned idx, 
         llid = hdr & 3;
         len = (hdr >> 8) & 0xff;
         pp = (uint32_t)rd16(em, d + 4) * 2;
-        if (len <= 40 && (uint64_t)pp + len <= sz) {
+        if (len <= 255 && (uint64_t)pp + len <= sz) {
             memcpy(pdu, em + pp, len);
             if (enc.keys_ok && (rd16(em, cs + 2) & 4) && llid != 1 && len >= 5) {
                 /* the firmware's TX encrypt flag (CS+0x02 bit 2) is on: its header length includes the 4 MIC bytes and the buffer
                  * holds the plaintext; the real hardware would encrypt it. HARNESS ASSUMPTION model of that hardware: our CCM
                  * encrypts (peripheral->central, counter p2c), then our central decrypts it and checks the MIC. */
-                uint8_t ct[44], back[44];
+                uint8_t ct[260], back[260];
                 unsigned plain = len - 4;
                 ours_le_ccm_encrypt(enc.sk, enc.iv, enc.p2c_ctr, 0, (uint8_t)hdr, pdu, plain, ct);
                 bool ok = ours_le_ccm_decrypt(enc.sk, enc.iv, enc.p2c_ctr, 0, (uint8_t)hdr, ct, plain, back) &&
@@ -1424,8 +2521,21 @@ bool ours_air_conn_event(uint8_t *em, size_t sz, uint32_t et_off, unsigned idx, 
             clog("P>", now_ns, ch, llid == 3 ? "LL_CTRL" : "DATA", hdr, len, pdu);
             if (llid == 3) {
                 central_answer(pdu, len, now_ns);
+            } else if (llid == 2 && len >= 2 && (unsigned)(pdu[0] | (pdu[1] << 8)) + 4 > len &&
+                       (unsigned)(pdu[0] | (pdu[1] << 8)) + 4 <= sizeof(cn.l2)) {
+                memcpy(cn.l2, pdu, len); cn.l2n = len;   /* start fragment of a longer L2CAP PDU: wait for continuations */
             } else if (llid == 2) {
+                cn.l2n = 0;
                 central_att(pdu, len);
+            } else if (llid == 1 && len && cn.l2n) {
+                unsigned want = (unsigned)(cn.l2[0] | (cn.l2[1] << 8)) + 4;
+                if (cn.l2n + len > want) {
+                    if (air_log) { fprintf(air_log, "# P> L2CAP continuation overruns the announced length (%u + %u > %u): dropped\n", cn.l2n, len, want); }
+                    cn.l2n = 0;
+                } else {
+                    memcpy(cn.l2 + cn.l2n, pdu, len); cn.l2n += len;
+                    if (cn.l2n == want) { cn.l2n = 0; central_att(cn.l2, want); }
+                }
             }
         } else if (air_log) {
             fprintf(air_log, "# P> TX descriptor with length %u or payload pointer 0x%x outside the limits, PDU dropped\n", len, pp);
@@ -1450,17 +2560,23 @@ bool ours_air_conn_event(uint8_t *em, size_t sz, uint32_t et_off, unsigned idx, 
     enc_tick();
     smp_tick();
     app_tick();
+    ams_tick(now_ns);
     /* 2) the central's PDU for this event: queued answer or an empty PDU (first one carries the sync time) */
     {
-        unsigned cllid = 1, clen = 0, hw;
-        if (cn.qn) {
-            cllid = cn.q[0].llid; clen = cn.q[0].len;
-            memcpy(pdu, cn.q[0].data, clen);
-            memmove(&cn.q[0], &cn.q[1], (cn.qn - 1) * sizeof(cn.q[0]));
-            cn.qn--;
+        unsigned cllid = 1, clen = 0, hw, qi = 0;
+        bool from_q = false, c2p_used = false;
+        if (enc.data_paused) {   /* encryption start in progress: the first queued PDU the procedure allows (see data_paused); the rest wait in order */
+            while (qi < cn.qn && !enc_pause_allows(&cn.q[qi])) { qi++; }
+        }
+        if (qi < cn.qn) {   /* the PDU leaves the queue only once the ring took it (a full ring slot no longer loses it) */
+            cllid = cn.q[qi].llid; clen = cn.q[qi].len;
+            memcpy(pdu, cn.q[qi].data, clen);
+            from_q = true;
+        } else if (cn.qn && air_log) {
+            fprintf(air_log, "# C> ENC %u queued data PDU(s) held until the encryption start is over (empty PDU sent)\n", cn.qn);   /* the text is kept as it was; the held PDUs may include LL control PDUs */
         }
         if (enc.keys_ok && cllid != 1 && clen > 0) {
-            uint8_t ct[44];
+            uint8_t ct[260];
             bool rxon = (rd16(em, cs + 2) & 2) != 0;
             if (air_log) { fprintf(air_log, "# C> ENC HW-CCM rx counter %" PRIu64 " llid %u plain_len %u firmware RX-decrypt flag (CS+0x02 bit1) %s\n", enc.c2p_ctr, cllid, clen, rxon ? "ON" : "off"); }
             if (rxon) {
@@ -1470,11 +2586,20 @@ bool ours_air_conn_event(uint8_t *em, size_t sz, uint32_t et_off, unsigned idx, 
                 ours_le_ccm_encrypt(enc.sk, enc.iv, enc.c2p_ctr, 1, (uint8_t)cllid, pdu, clen, ct);
                 memcpy(pdu + clen, ct + clen, 4);
                 clen += 4;
-                enc.c2p_ctr++;
+                c2p_used = true;   /* the counter advances only once the ring took the PDU (below): a PDU that waits for a full ring
+                                    * slot is sent again with the same counter, so the same ciphertext and MIC, as a link layer
+                                    * retransmission would be (H116) */
             }
         }
         hw = cllid | (cn.c_nesn << 2) | (cn.c_sn << 3);
         if (ring_put(em, sz, ridx, hw | (clen << 8), pdu, clen, ch << 8, slot, fine)) {
+            if (from_q) {
+                memmove(&cn.q[qi], &cn.q[qi + 1], (cn.qn - 1 - qi) * sizeof(cn.q[0]));
+                cn.qn--;
+            }
+            if (c2p_used) {
+                enc.c2p_ctr++;
+            }
             if (clen) {
                 clog("C>", anchor_ns, ch, cllid == 3 ? "LL_CTRL" : "DATA", hw, clen, pdu);
             }
@@ -1523,6 +2648,8 @@ void ours_air_kick_note(const uint8_t *em, size_t sz, uint32_t et_off, unsigned 
 static void air_clamp_loaded_state(void)
 {
     if (cn.qn > G_N_ELEMENTS(cn.q)) { cn.qn = G_N_ELEMENTS(cn.q); }
+    if (cn.l2n > sizeof(cn.l2)) { cn.l2n = 0; }
+    if (cn.att_mtu > 517) { cn.att_mtu = 23; }
     for (unsigned i = 0; i < G_N_ELEMENTS(cn.q); i++) {
         if (cn.q[i].len > sizeof(cn.q[i].data)) { cn.q[i].len = sizeof(cn.q[i].data); }
     }
@@ -1542,6 +2669,26 @@ static void air_clamp_loaded_state(void)
     }
     /* the one text array of the saved state: always terminated (it is printed with %s) */
     app.du_widgets[sizeof(app.du_widgets) - 1] = 0;
+    if (ams_on()) {   /* the AMS peer's indices, flags and texts (saved only with OURS_AIR_AMS on) */
+        bool *flags[] = { &ams.inited, &ams.with_ancs, &ams.playing, &ams.announced, &ams.ea_set };
+        for (unsigned i = 0; i < G_N_ELEMENTS(flags); i++) { uint8_t b; memcpy(&b, flags[i], 1); b = b != 0; memcpy(flags[i], &b, 1); }
+        if (ams.sqn > AMS_SQ) { ams.sqn = AMS_SQ; }
+        for (unsigned i = 0; i < AMS_SQ; i++) { if (ams.sq[i].len > sizeof(ams.sq[i].data)) { ams.sq[i].len = sizeof(ams.sq[i].data); } }
+        if (ams.ntr < 1 || ams.ntr > AMS_TRACKS) { ams.ntr = 1; }
+        if (ams.cur >= ams.ntr) { ams.cur = 0; }
+        for (unsigned i = 0; i < AMS_TRACKS; i++) { ams.tr[i].title[AMS_TXT - 1] = ams.tr[i].artist[AMS_TXT - 1] = ams.tr[i].album[AMS_TXT - 1] = 0; }
+        ams.app[AMS_TXT - 1] = 0;
+        if (ams.nev > AMS_SCRIPT) { ams.nev = AMS_SCRIPT; }
+        if (ams.next_ev > ams.nev) { ams.next_ev = ams.nev; }
+        for (unsigned i = 0; i < AMS_SCRIPT; i++) { ams.ev[i].text[AMS_TXT - 1] = 0; }
+        if (ams.rc_n > AMS_RCN) { ams.rc_n = AMS_RCN; }
+        if (ams.vol16 > 16) { ams.vol16 = 16; }
+        ams.shuffle %= 3; ams.repeat %= 3;
+        if (ams.ea_ent > 2 || ams.ea_attr >= ams_attr_count[ams.ea_ent]) { ams.ea_set = false; ams.ea_ent = ams.ea_attr = 0; }
+        if (ams.pwn > sizeof(ams.pw)) { ams.pwn = 0; }
+        if (ams.nt_n > ANT_N) { ams.nt_n = ANT_N; }
+        if (ams.late_n > ANT_DS) { ams.late_n = 0; }
+    }
 }
 
 /* S4 (EMU-ONLY): the virtual central's state is file-scope data; save it as one item (the log FILE and the heartbeat counters are not state). */
@@ -1558,11 +2705,26 @@ static void ours_air_s4_xfer(S4IO *io, void *opaque)
     s4_xfer(io, &enc, sizeof(enc));
     s4_xfer(io, &gc, sizeof(gc));
     s4_xfer(io, &app, sizeof(app));
+    if (ams_on()) {   /* only with the switch on, so a snapshot of a run without it keeps its old layout */
+        s4_xfer(io, &ams, sizeof(ams));
+    }
     air_clamp_loaded_state();
 }
 
 void ours_air_check_env(void)
 {
+    const char *bad = "";
+
+    ota_air_init();   /* OURS_AIR_OTA (H111): checked here, before the machine runs */
+
+    if (ams_on()) {   /* OURS_AIR_AMS: the AMS peer reads and checks its variables once, here, before the machine runs */
+        if (!ams_init(&bad)) {
+            fprintf(stderr, "ours-air: %s has a value the AMS peer cannot use (see the AMS peer comment in ours_btc_air.c)\n", bad);
+            exit(1);
+        }
+        fprintf(stderr, "ours-air: AMS peer on (HARNESS ASSUMPTION H109): %s%u tracks, %u supported commands, %u script events\n",
+                ams.with_ancs ? "ANCS + AMS, " : "AMS only (no ANCS), ", ams.ntr, ams.rc_n, ams.nev);
+    }
 }
 
 void ours_air_s4_register(void)

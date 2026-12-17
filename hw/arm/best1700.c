@@ -86,6 +86,7 @@
 #include "sc89620.h"
 #include "miband_store.h"
 #include "miband_net.h"
+#include "ours_codec_mic.h"   /* the microphone: 0x50300000, H100 to H104 */
 
 #define TYPE_MIBAND_BEST1700 MACHINE_TYPE_NAME("miband-best1700")
 OBJECT_DECLARE_SIMPLE_TYPE(Best1700MachineState, MIBAND_BEST1700)
@@ -3297,6 +3298,8 @@ static void best1700_machine_reset(MachineState *machine, ShutdownCause reason)
     ours_boot_remap_apply(MIBAND_BEST1700(machine));
 }
 
+static void ours_adv_cmd_reset(void);   /* OURS_BTC_ADV_CMD_DELAY_MS, see adv_cmd below */
+
 static void best1700_reset(void *opaque)
 {
     Best1700MachineState *s = opaque;
@@ -3381,6 +3384,7 @@ static void best1700_reset(void *opaque)
         for (unsigned i = 0; i < G_N_ELEMENTS(s->bth_dma); i++) {
             best1700_dma_reset(&s->bth_dma[i]);
         }
+        ours_codec_reset();
     }
     if (s->cp_real_boot) {
         best1700_m55_ipc_reset(&s->m55_ipc);
@@ -3397,6 +3401,7 @@ static void best1700_reset(void *opaque)
         best1700_btc_baseband_reset(&s->btc_baseband);
         best1700_btc_ipc_reset(&s->btc_ipc);
         best1700_fa_adv_reset(s);
+        ours_adv_cmd_reset();
         best1700_dma_reset(&s->btc_dma);
         best1700_uart_reset(&s->btc_uart);
     }
@@ -4033,6 +4038,37 @@ static void best1700_fa_adv_reset(Best1700MachineState *s)
     s->fa_adv.cmd_enable = -1;
 }
 
+/* ours (test only, off by default): OURS_BTC_ADV_CMD_DELAY_MS=<1..60000> keeps the first
+ * 0x2039 command with enable=1 of every machine start from the controller for that long (CP->BTC mailbox channel 0, with every
+ * command behind it). The wake input still sees the request. File scope: the machine struct's layout is pinned by the
+ * snapshot tables. Not saved in a snapshot. */
+static struct {
+    uint32_t delay_ms;
+    bool done;
+    QEMUTimer *timer;
+} adv_cmd;
+
+/* OURS_BTC_ADV_CMD_DELAY_MS: the held command is delivered. */
+static void ours_adv_cmd_release(void *opaque)
+{
+    Best1700MachineState *s = opaque;
+
+    if (!best1700_btc_ipc_is_held(&s->btc_ipc, BEST1700_BTC_IPC_BTC_SYS, 0)) {
+        return;
+    }
+    error_report("ours-advcmd (TEST SWITCH): t=%" PRId64 " ns: the 0x2039 enable command is delivered",
+                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    best1700_btc_ipc_set_hold(&s->btc_ipc, BEST1700_BTC_IPC_BTC_SYS, 0, false);
+}
+
+static void ours_adv_cmd_reset(void)
+{
+    if (adv_cmd.timer) {
+        timer_del(adv_cmd.timer);   /* the hold bit itself is cleared by the IPC reset */
+        adv_cmd.done = false;
+    }
+}
+
 /* FA-PARSE-BEGIN (libc only, so a host test can compile exactly the lines between the
  * markers; the arming rule these functions implement is the comment above best1700_fa_adv_scan)
  * best1700_fa_adv_parse: parses the three H58 variables. Returns NULL on success, else a static error text.
@@ -4226,6 +4262,14 @@ static void best1700_hci_observe(void *opaque, Best1700BtcIpcSide side,
         if (s->fa_adv.on) {
             best1700_fa_adv_scan(s, side, as, payload, length, header);
         }
+        if (adv_cmd.delay_ms && !adv_cmd.done && side == BEST1700_BTC_IPC_SYS &&
+            best1700_fa_adv_is_enable_cmd(header, length) && header[4] == 1) {
+            adv_cmd.done = true;
+            best1700_btc_ipc_set_hold(&s->btc_ipc, BEST1700_BTC_IPC_BTC_SYS, 0, true);
+            timer_mod(adv_cmd.timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + adv_cmd.delay_ms);
+            error_report("ours-advcmd (TEST SWITCH): t=%" PRId64 " ns: the first 0x2039 enable command is held %u ms",
+                         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), adv_cmd.delay_ms);
+        }
         if (getenv("OURS_HCI_BYTES")) {
             /* evidence dump: direction, total length, all payload bytes (cap 600) */
             uint8_t full[600];
@@ -4270,6 +4314,9 @@ static bool ours_bth_gpdma_periph_ready(void *opaque, uint32_t source, unsigned 
         0x50006000, 0x50007000, 0x50008000, 0x5000a000, 0x5000d000,
     };
 
+    if (source == OURS_CODEC_BASE + OURS_CODEC_PORT2) {
+        return ours_codec_ready(beats);
+    }
     for (unsigned i = 0; i < BEST1700_I2C_COUNT; i++) {
         if (source == base[i] + 0x10) {
             return s->bth_i2c[i].rx_count >= beats;
@@ -4282,6 +4329,9 @@ static void best1700_bth_gpdma_terminal(void *opaque, unsigned channel)
 {
     Best1700MachineState *s = opaque;
 
+    if (channel >= 4) {   /* H104 */
+        return;
+    }
     /* BTH GPDMA channels occupy capture source IDs 28..31. */
     best1700_btc_baseband_dma_terminal_source(&s->btc_baseband,
                                               channel + 28, true);
@@ -4381,6 +4431,25 @@ static void best1700_init_btc(Best1700MachineState *s)
             error_report("best1700 FA-ADV (HARNESS ASSUMPTION H58): LE advertising-enable (0x2039) completion: status=%s%02x delay=%u ms first_only=%d",
                          s->fa_adv.status_set ? "" : "(unchanged) ", s->fa_adv.status,
                          s->fa_adv.delay_ms, s->fa_adv.first_only);
+        }
+    }
+    {   /* OURS_BTC_ADV_CMD_DELAY_MS (test switch, see adv_cmd) */
+        const char *e = getenv("OURS_BTC_ADV_CMD_DELAY_MS");
+        char *q = NULL;
+        unsigned long v = e && *e ? strtoul(e, &q, 10) : 0;
+
+        if (e && *e && (*q || v > 60000 || e[0] < '0' || e[0] > '9')) {
+            error_report("OURS_BTC_ADV_CMD_DELAY_MS: expected 0..60000");
+            exit(1);
+        }
+        if (v && !trace_table) {
+            error_report("OURS_BTC_ADV_CMD_DELAY_MS needs the HCI mailbox table (MIBAND_HCI_MAILBOX_TRACE)");
+            exit(1);
+        }
+        adv_cmd.delay_ms = v;
+        if (v) {
+            adv_cmd.timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, ours_adv_cmd_release, s);
+            error_report("ours-advcmd (TEST SWITCH): the first 0x2039 enable command of every start is held %lu ms", v);
         }
     }
     best1700_dma_init(&s->btc_dma, OBJECT(s), "best1700.btc-dma", 8,
@@ -5176,6 +5245,7 @@ static void best1700_init(MachineState *machine)
     }
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio), 0,
         qdev_get_gpio_in(DEVICE(&s->core[0].cpu), 2));
+    best1700_gpio_hold_from_env(&s->gpio);   /* OURS_GPIO_HOLD, default off */
     Best1700DsiPanelEndpoint panel = {
         .opaque = s,
         .read = best1700_panel_read,
@@ -5274,7 +5344,7 @@ static void best1700_init(MachineState *machine)
         best1700_dma_init(&s->bth_dma[0], OBJECT(s), "best1700.bth-audma",
                           6, &s->core[2].address_space);
         best1700_dma_init(&s->bth_dma[1], OBJECT(s), "best1700.bth-gpdma",
-                          4, &s->core[2].address_space);
+                          6 /* H104 */, &s->core[2].address_space);
         best1700_dma_connect_terminal(&s->bth_dma[0], s,
                                       best1700_bth_audma_terminal);
         best1700_dma_connect_terminal(&s->bth_dma[1], s,
@@ -5289,6 +5359,27 @@ static void best1700_init(MachineState *machine)
                              s->bth_irq[30]);
         best1700_dma_set_irq(&s->bth_dma[1],
                              s->bth_irq[29]);
+        /* one audio chip, seen by all three cores at the same address (H100). Off by default: OURS_CODEC=1 maps it; unset
+         * or any other value leaves 0x50300000 to the bth-periph window as in earlier versions of this tree, so the snapshot
+         * code never refuses for it. It stays off by default until a guest is seen to take samples through it. */
+        {
+            const char *on = getenv("OURS_CODEC"), *file = getenv("OURS_MIC_FILE");
+
+            if (on && !strcmp(on, "1")) {
+                fprintf(stderr, "ours-codec: on (OURS_CODEC=1): the microphone's chip at 0x%08x (H100 to H104)\n",
+                        (unsigned)OURS_CODEC_BASE);
+                ours_codec_create(OBJECT(s), &s->bth_dma[1]);
+                for (unsigned i = 0; i < BEST1700_CORE_COUNT; i++) {
+                    g_autofree char *name = g_strdup_printf("best1700.%s.ours-codec", s->core[i].name);
+
+                    memory_region_init_alias(&ours_codec.view[i], OBJECT(s), name, &ours_codec.io, 0, OURS_CODEC_SIZE);
+                    memory_region_add_subregion(&s->core[i].space, OURS_CODEC_BASE, &ours_codec.view[i]);
+                }
+            } else if (file && *file) {
+                fprintf(stderr, "OURS_MIC_FILE is set but the microphone's chip is off: set OURS_CODEC=1 as well\n");
+                exit(1);
+            }
+        }
     }
     best1700_rf_matrix_init(&s->rf_matrix, OBJECT(s));
     for (unsigned i = 0; i < BEST1700_CORE_COUNT; i++) {

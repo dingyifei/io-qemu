@@ -125,10 +125,13 @@ Each item is a property of this emulator and not of real hardware. They are numb
 
 ## Machine switches a scenario can run with
 
-The switches of the README sections "Chip reset, second boot image, extra DMA instance, NOR remap", "GPU detectors" and
-"GPU source origin" are harness assumptions too.
-Each is off unless set, except the GPU source origin (the last entry, README section "GPU source origin"): it is a model
-change and is on unless `OURS_GPU_SRC_ORIGIN=0`. With the other switches unset and `OURS_GPU_SRC_ORIGIN=0`, nothing below
+The switches of the README sections "Chip reset, second boot image, extra DMA instance, NOR remap", "GPU detectors",
+"GPU source origin", "GPU pictures of a newer release" and "Microphone chip, held GPIO pin, Bluetooth controller fixes",
+and the newer switches of the virtual central (`docs/central.md`), are harness assumptions too.
+Each switch is off unless set, with these exceptions, which are model changes and on by default: the GPU source origin (on
+unless `OURS_GPU_SRC_ORIGIN=0`); the GPU picture rules H96 to H99, which have no switch; the restore pulse that keeps the
+controller's timers (H108; `OURS_BTC_RESTORE_DROPS_TIMERS` brings the old behaviour back); and H104, H107 and H114 to H118,
+which have no switch (H115 to H118 act only while the virtual central runs). With every switch unset, nothing else below
 happens. Neither the scenario engine nor the frame counter has a
 reset hook, so the virtual clock, the frame numbers and the steps of a scenario carry on through a reset that `OURS_CHIP_RESET`
 keeps; a `time` trigger keeps counting from the start of the run.
@@ -191,6 +194,100 @@ keeps; a `time` trigger keeps counting from the start of the run.
   documented: the origin is added in texel space (so an odd x origin of a 4-bit format keeps its nibble), and the edge of
   the source (border colour, PAD clamp, filter taps) is the rectangle's edge, not the image's. `OURS_GPU_SRC_ORIGIN=0`
   restores the old model, which ignores 0xa2d.
+- **H96 (translucent ramp strip, always on).** A BGRA8888 path pattern sampled with PAD (source format 0x01011107) is
+  painted when its sampled row is opaque, or when every texel of the row has colour bytes 0 (black, any alpha). Then
+  straight and premultiplied storage give the same pixels, also between two taps, so no storage rule has to be assumed. A
+  row that mixes translucent texels with coloured ones stays unrendered. Not compared with the hardware.
+- **H97 (A8 recolour, always on).** Paint mode 0xe101 (image mode 6, RECOLOR, with SRC_OVER) on an A8 point source
+  (0x01000102) is painted with the model's own A8 rule for mode 0xa101: texel times the pen colour, then the pen alpha
+  scales the colour, so premultiplied pen times texel alpha, SRC_OVER. The mode's name is from the open VGLite driver; the
+  pixel formula is not published and is assumed. Any other source with mode 6 stays unrendered. Not compared with the
+  hardware.
+- **H98 (LINEAR sampling of pictures, always on).** The LINEAR filter on a two-dimensional picture (0x01010700 INDEX4,
+  0x01010107 BGRA8888) is two taps along x in the row that holds v, on all four channels; a palette index is looked up
+  before the taps are mixed; a tap outside the picture takes the border colour (state 0xa27). This follows the open
+  driver, which moves the x coordinate of a LINEAR blit by half a texel and leaves y as for POINT. What the chip does with
+  the rows is not documented and not compared with the hardware. Only with paint mode 0xa101; other modes, other filters
+  and a coloured border stay unrendered. 0x01010105 keeps its older BILINEAR stand-in (H15).
+- **H99 (alpha rule of those pictures, always on).** 0x01010700 is straight like 0x01000700: texel times pen after the
+  filter, then colour times the final alpha, then SRC_OVER. 0x01000107 and 0x01010107 are taken to hold colour already
+  scaled by alpha: the pen alpha scales colour and alpha once, then SRC_OVER; at pen alpha 0xff the texel is painted as
+  stored, as the model always did for 0x01000107. With this rule an icon and a label drawn into one layer and faded
+  together both come out at the pen alpha. Against it: the open driver documents its normal blend as non-premultiplied,
+  and sets bit 24 of state 0xa25 for a source not marked as premultiplied. If the chip acts on that bit alone, it scales
+  these colours twice and shows thinner edges than this model. Not compared with the hardware.
+- **H100 (audio chip registers, `OURS_CODEC=1`).** The chip at 0x50300000 is one block of 0x8000 bytes, seen by all three
+  cores. Every register is 0 after a machine reset and reads back what was written; the chip sets or clears no bit by
+  itself and raises no interrupt. The size is assumed: it covers the registers up to +0x7f8 and two tables at +0x4400 and
+  +0x5400. Accesses elsewhere are logged (the first 8). The chip's state is not in a snapshot, so a run that touched it
+  refuses to save one.
+- **H101 (sample pace, `OURS_CODEC=1`).** Sample n of capture block 2 is ready n / (rate x channels) seconds of virtual
+  time after the microphone went on (+0x700 bits 0 and 20). The DMA model moves a block in one piece, so the block is handed
+  over when its last sample is ready; on real hardware the DMA address moves on sample by sample. Samples nobody takes are
+  lost, but only what lies above the 64-sample FIFO (the FIFO size is assumed). Writing the FIFO-reset bits (+0x704 bits 0 to 7) starts the count
+  again. Not compared with the hardware.
+- **H102 (sample format, `OURS_CODEC=1`).** Channels: the number of bits set in +0x700 bits 1 to 8. Width from +0x744 bits
+  0 to 2 (1 = 16, 2 = 24, 4 = 32 bit). Rate = base / divider: the divider code in +0x7b0 bits 25 to 27 reads as 2, 3, 4,
+  6, 8, none, none, 1. With the resampler on (+0x7c0 bit 20), +0x7d0 holds 24000000/q as a 2.30 fixed-point number and the
+  base is assumed to be q/256; otherwise the base is 96000. A code with no divider, or any computed rate outside 7000 to 400000 Hz, gives 16000, and the log says
+  the rate is assumed.
+- **H103 (samples, `OURS_CODEC=1`, `OURS_MIC_FILE`).** Without a file every sample is 0. A file's samples go to all channels
+  alike, because the channel order is not known; file time starts when the microphone goes on, and after the file's end
+  comes silence.
+- **H104 (second Bluetooth core DMA, on, no switch).** The Bluetooth core's second DMA has six channels; the model had four.
+  The two added channels have no time-stamp capture input.
+- H105 is not used in this tree.
+- **H106 (held GPIO pin, `OURS_GPIO_HOLD`).** The pin is driven as a board would drive it, and a reset keeps the level. On
+  the board this tree models, pin 84 appears to be the charger detect: undriven it reads 0, which a guest takes as "plugged
+  in", and 1 means nothing is plugged in. That reading comes from how a guest reacts, not from a schematic.
+- **H107 (receive slot after a reset, on, no switch).** A system reset sets the virtual radio's receive slot back to
+  descriptor 0, because the restarted controller sets its receive ring up from the start. Earlier versions kept the slot
+  number.
+- **H108 (restore pulse keeps timers, on unless `OURS_BTC_RESTORE_DROPS_TIMERS` is set).** The controller's +0xd00 restore
+  pulse leaves programmed timestamp targets (+0x0e8 to +0x0fc) armed; they are armed again once the clock correction ends.
+  No chip document says what the pulse does to them; a guest that writes its saved targets back before the pulse and never
+  after needs them kept. `OURS_BTC_RESTORE_DROPS_TIMERS` (any value other than empty or 0) erases them instead, as earlier
+  versions did. The test switch `OURS_BTC_ADV_CMD_DELAY_MS` holds the first advertising-enable command of every start in
+  the mailbox to the controller; it is not something a guest does. Not compared with the hardware.
+- **H109 (AMS and ANCS server, `OURS_AIR_AMS=1`).** The central answers the glasses' GATT client from its own small server:
+  the GATT service at handles 0x0001 to 0x0004 (Service Changed), ANCS at 0x0020 to 0x0028 and AMS at 0x002f to 0x0037.
+  Apple's specifications give the UUIDs, the formats and the error codes; everything they leave open is a model choice and
+  marked so in the code: Previous within the first 3 s goes back a track, the skips move 15 s, the volume moves in 1/16
+  steps, a command not in the supported list is accepted and ignored, the supported list is notified on subscribe, a
+  paused player reports rate 0.0, a reconnect starts with every subscription off. A real phone's player, timing and
+  notifications are not modelled.
+- **H110 (link throughput, `OURS_AIR_DLE`, `OURS_AIR_LLMAX`, `OURS_AIR_MTU`, `OURS_AIR_CONNINT`).** The data length, PDU
+  size, ATT MTU and connection interval are what the switches say, within the Core spec's ranges. Assumed: the
+  peripheral's receive buffers hold what it announced in its own LL_LENGTH_REQ. No radio timing is modelled: a larger PDU
+  or a shorter interval only changes how many bytes move per connection event of the model.
+- **H111 (firmware package sender, `OURS_AIR_OTA`).** The virtual phone follows the message order observed for the vendor's
+  phone app: its opening queries, then it answers what the glasses ask for (version, manifest, slices) and reports nothing
+  on its own. The start delay, the 20 s query timeout and the 51,200-byte slice limit are the model's. Whether the glasses
+  accept and install a package is theirs; the sender does not check the package's content.
+- **H112 (app messages from a file, `OURS_AIR_APP_SEND`).** Each message is sent once, at the first connection event at or
+  after the one the file names when the central's queue is empty (with SMP, once the encryption is up). A message that
+  meets a link still busy with an earlier frame is not sent, and the air log says so. The model does not wait for a reply
+  or check one.
+- **H113 (sending again, `OURS_AIR_OTA_AGAIN`).** The sender starts over once, from its opening queries, when the answer to
+  its installed-OS query after the install names another version than the package. It does so only once per run.
+- **H114 (DMA asks a source only for a running channel, on, no switch).** The DMA model checks the global enable, the clock,
+  the channel enable and the halt bit before it asks a peripheral source whether a block is ready, because the microphone
+  source sets a timer when asked; the source tells the DMA when its answer changes. The other sources answer the same
+  either way.
+- **H115 (L2CAP reassembly, on, no switch).** A start fragment whose L2CAP length exceeds the PDU waits for continuation
+  fragments until the announced length is reached (at most 600 bytes with the header); a continuation that would pass it
+  drops the whole PDU, and the air log says so.
+- **H116 (a queued PDU waits for a free receive slot, on, no switch).** The central's queued PDU leaves the queue only once
+  the guest's receive ring has taken it; while the slot is still full it waits and is sent at a later connection event. On
+  an encrypted link the retry uses the same packet counter, so the same ciphertext and MIC, as a link layer
+  retransmission would. The queue holds 16 PDUs.
+- **H117 (MTU log line, on, no switch).** The air log line for the glasses' MTU response ends with the client MTU and the
+  ATT MTU in force, for example `server MTU 23 (client 23, ATT MTU 23)`. Text only; nothing the guest sees changes.
+- **H118 (no data during the encryption start, on, no switch).** After the central's LL_ENC_REQ (the STK path, where the
+  central starts the encryption) and until the peripheral's LL_START_ENC_RSP or a reject, the central sends only Empty
+  PDUs, LL_TERMINATE_IND and the PDUs the procedure needs, as the Core spec (version 7.0, Vol 6 Part B 5.1.3.1.1)
+  requires; other queued PDUs wait in order. A peripheral that follows 5.1.3.1.3 would otherwise end the link with error
+  0x3D.
 
 `OURS_NAND_TRACE=3` is a diagnostic, not an assumption: it adds the controller's plain configuration registers to the NAND
 trace.

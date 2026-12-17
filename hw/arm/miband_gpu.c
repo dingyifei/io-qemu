@@ -593,7 +593,28 @@ typedef enum GpuSourceKind {
     GPU_SOURCE_BGRA5658_BILINEAR,
     GPU_SOURCE_A8_POINT,      /* ours: format 0x01000102 */
     GPU_SOURCE_INDEX4_POINT,  /* ours: format 0x01000700, palette at 0xb00 */
+    GPU_SOURCE_INDEX4_LINEAR,   /* ours: format 0x01010700, H98 */
+    GPU_SOURCE_BGRA8888_LINEAR, /* ours: format 0x01010107, H98 */
 } GpuSourceKind;
+
+static inline bool gpu_source_is_index4(GpuSourceKind kind)
+{
+    return kind == GPU_SOURCE_INDEX4_POINT || kind == GPU_SOURCE_INDEX4_LINEAR;
+}
+
+/* ours: say once per assumption that a draw relied on it. Only draws that were unrendered before H96..H99 get here, so
+ * the log of a run without them does not change. A private (worker) replay does not log. */
+static void ours_gpu_assumed(MiBandGpu *gpu, unsigned number, const char *what)
+{
+    static uint32_t said;   /* bit = H number - 96 */
+
+    if ((said >> (number - 96)) & 1 || g_private_get(&gpu_private_render)) {
+        return;
+    }
+    said |= 1u << (number - 96);
+    qemu_log_mask(LOG_GUEST_ERROR, "gpu-assumed: H%u a25=%08x a00=%08x a10=%08x: %s\n", number,
+                  gpu->states[0xa25], gpu->states[0xa00], gpu->states[0xa10], what);
+}
 
 static bool gpu_source_layout(MiBandGpu *gpu, uint32_t format,
                               uint32_t register_stride, uint32_t width,
@@ -638,10 +659,32 @@ static bool gpu_source_layout(MiBandGpu *gpu, uint32_t format,
     case 0x01000700:
         /* ours: INDEX_4 (0x600) | POINT | 0x01000100: the 60x60 icon, low nibble
          * first, 16-entry palette at 0xb00 (observed: renders a clean pictogram;
-         * high-nibble-first gives noise). HARNESS ASSUMPTION. */
+         * high-nibble-first gives noise). The public driver agrees: with bit 14 of 0xa25 clear its header says
+         * "index4: bit0:3, bit4:7" (VG_LITE_INDEX_LITTLE_ENDIAN). */
         *kind = GPU_SOURCE_INDEX4_POINT;
         bytes = 1;
         nibble = true;
+        break;
+    case 0x01010700:
+        /* ours: INDEX_4 (0x600) | LINEAR (0x10000) | 0x01000100: a scaled 4-bit icon. Format and filter codes follow
+         * the public driver's tables (VGLite, MIT, github.com/nxp-mcuxpresso/gpu-vglite commit 6d791df,
+         * VGLite/vg_lite.c). Sampling: H98, pixel rule: H99. Only with paint mode 0xa101; any other mode stays
+         * unrendered. */
+        if (gpu->states[0xa00] != 0x0000a101) {
+            return false;
+        }
+        *kind = GPU_SOURCE_INDEX4_LINEAR;
+        bytes = 1;
+        nibble = true;
+        break;
+    case 0x01010107:
+        /* ours: BGRA8888 (0x7) | LINEAR (0x10000) | 0x01000100: a scaled or faded off-screen layer. Same sources as
+         * 0x01010700. Sampling: H98, pixel rule: H99. */
+        if (gpu->states[0xa00] != 0x0000a101) {
+            return false;
+        }
+        *kind = GPU_SOURCE_BGRA8888_LINEAR;
+        bytes = 4;
         break;
     case 0x01000900:
         *kind = GPU_SOURCE_INDEX8_POINT;
@@ -734,12 +777,24 @@ static bool gpu_source_content_supported(MiBandGpu *gpu, const uint8_t *source,
     if (kind == GPU_SOURCE_BGRA8888_LINEAR_PAD) {
         /* ours (source origin): the row the PAD ramp samples starts at the 0xa2d origin */
         uint32_t origin = gpu_source_origin(gpu);
+        bool translucent = false, coloured = false;
 
         source += (size_t)(origin >> 16) * stride + (size_t)(origin & 0xffff) * 4;
         for (i = 0; i < width; i++) {
-            if (source[(size_t)i * 4 + 3] != 255) {
-                return false;
-            }
+            uint32_t texel = ldl_le_p(source + (size_t)i * 4);
+
+            translucent |= (texel >> 24) != 255;
+            coloured |= (texel & 0x00ffffffu) != 0;
+        }
+        /* ours (HARNESS ASSUMPTION H96): a row with a translucent texel is accepted only when every texel of the row
+         * has colour bytes 0 (a fade ramp in black, alpha falling to 0). Then straight
+         * and premultiplied storage give the same pixels, also between two taps. A row that mixes translucent texels
+         * with coloured ones (opaque or not) needs a storage assumption for the filtered sample: reject. */
+        if (translucent && coloured) {
+            return false;
+        }
+        if (translucent) {
+            ours_gpu_assumed(gpu, 96, "translucent ramp, every texel black: straight and premultiplied storage agree");
         }
     }
     if (kind == GPU_SOURCE_BGR888_GAUSSIAN) {
@@ -778,9 +833,9 @@ static uint32_t gpu_source_sample(MiBandGpu *gpu, const uint8_t *src,
     if (unlikely(miband_gpu_det_active)) {
         /* ours (GPU detectors): the bytes this texel read touches */
         unsigned b = kind == GPU_SOURCE_A8_LINEAR || kind == GPU_SOURCE_A8_POINT ? 1 :
-                     kind == GPU_SOURCE_INDEX4_POINT ? 0 :
+                     gpu_source_is_index4(kind) ? 0 :
                      kind == GPU_SOURCE_BGRA8888_POINT || kind == GPU_SOURCE_BGRA8888_BILINEAR ||
-                     kind == GPU_SOURCE_BGRA8888_LINEAR_PAD ? 4 :
+                     kind == GPU_SOURCE_BGRA8888_LINEAR_PAD || kind == GPU_SOURCE_BGRA8888_LINEAR ? 4 :
                      kind == GPU_SOURCE_BGR888_POINT || kind == GPU_SOURCE_BGR888_BILINEAR ||
                      kind == GPU_SOURCE_BGR888_GAUSSIAN || kind == GPU_SOURCE_BGRA5658_POINT ||
                      kind == GPU_SOURCE_BGRA5658_BILINEAR ? 3 :
@@ -797,13 +852,14 @@ static uint32_t gpu_source_sample(MiBandGpu *gpu, const uint8_t *src,
         unsigned alpha = src[(size_t)y * stride + x];
         return alpha * 0x01010101u;
     }
-    if (kind == GPU_SOURCE_INDEX4_POINT) {
+    if (gpu_source_is_index4(kind)) {
         uint8_t packed = src[(size_t)y * stride + x / 2];
 
         return gpu->states[0xb00 + ((x & 1) ? packed >> 4 : packed & 15)];
     }
     if (kind == GPU_SOURCE_BGRA8888_POINT ||
         kind == GPU_SOURCE_BGRA8888_BILINEAR ||
+        kind == GPU_SOURCE_BGRA8888_LINEAR ||
         kind == GPU_SOURCE_BGRA8888_LINEAR_PAD) {
         return ldl_le_p(src + (size_t)y * stride + (size_t)x * 4);
     }
@@ -874,6 +930,28 @@ static uint32_t gpu_sample_source(MiBandGpu *gpu, const uint8_t *src,
                                            height, x0 + 1, (int)v, kind) >> 24;
         unsigned alpha = a0 * (1 - fx) + a1 * fx + 0.5f;
         return alpha * 0x01010101u;
+    }
+    if (kind == GPU_SOURCE_INDEX4_LINEAR || kind == GPU_SOURCE_BGRA8888_LINEAR) {
+        /* ours (HARNESS ASSUMPTION H98): LINEAR on a two-dimensional picture = two taps along x in the row that holds v,
+         * all four channels, a palette index looked up before the taps are mixed, the 0xa27 border for a tap outside
+         * the rectangle. Read: the driver moves the x coordinate of a LINEAR blit by half a texel and leaves y as for
+         * POINT (public driver, LINEAR branch of the step calculation).
+         * Not documented and not compared with the hardware: what the chip does with the rows. Same rule as A8_LINEAR above.
+         * 0x01010105 keeps its older BILINEAR stand-in (H15), so that nothing painted before changes. */
+        if (u <= -1 || u >= width || v < 0 || v >= height) {
+            return gpu_register_color(gpu->states[0xa27]);
+        }
+        x0 = floorf(u);
+        fx = u - x0;
+        color[0] = gpu_source_color_tap(gpu, src, stride, width, height, x0, (int)v, kind);
+        color[1] = gpu_source_color_tap(gpu, src, stride, width, height, x0 + 1, (int)v, kind);
+        for (channel = 0; channel < 4; channel++) {
+            unsigned shift = channel * 8;
+
+            result |= (uint32_t)(((color[0] >> shift) & 0xff) * (1 - fx) +
+                                 ((color[1] >> shift) & 0xff) * fx + 0.5f) << shift;
+        }
+        return result;
     }
     if (kind == GPU_SOURCE_BGR888_GAUSSIAN) {
         unsigned sums[4] = {0};
@@ -947,6 +1025,29 @@ static uint32_t gpu_sample_source(MiBandGpu *gpu, const uint8_t *src,
     return result;
 }
 
+/* ours (HARNESS ASSUMPTION H97): 0x0000e101 = IMAGE_TRANSPARENT 0x8000 | image mode 6 (RECOLOR) | SRC_OVER | rect,
+ * with an A8 point source (a mask blit in the pen colour). The mode's name follows the public driver named at 0x01010700
+ * (VG_LITE_RECOLOR_MODE gives 0x6000). Assumed: the pixel formula, which no public source gives. It is the model's own
+ * rule for 0xa101 on A8: texel x a02 (MULTIPLY), then the kind-2 pen-alpha scale, i.e. premultiplied pen x texel alpha,
+ * SRC_OVER. Not compared with the hardware.
+ * Only this pair; other mode-6 sources keep rejecting. */
+static inline bool ours_a8_recolor(uint32_t mode, uint32_t a25)
+{
+    return mode == 0x0000e101 && a25 == 0x01000102;
+}
+
+/* ours: the two LINEAR picture formats (H98 sampling, H99 pixel rule), only with paint mode 0xa101. */
+static inline bool ours_linear_picture(uint32_t mode, uint32_t a25)
+{
+    return mode == 0x0000a101 && (a25 == 0x01010700 || a25 == 0x01010107);
+}
+
+/* Texture image MULTIPLY (mode 2), and the H97 recolour pair that reuses its arithmetic. */
+static inline bool ours_image_multiply(uint32_t mode, uint32_t a25)
+{
+    return (mode & 0x7000) == 0x2000 || ours_a8_recolor(mode, a25);
+}
+
 /* The captured firmware requests SRC_OVER and solid DST_IN. Texture image
  * MULTIPLY is separate from blend MULTIPLY: it modulates RGBA by a02 first.
  * In particular 10002102 must not fall through to a solid-colour path. */
@@ -978,10 +1079,13 @@ static bool gpu_paint_state_supported(MiBandGpu *gpu, bool rectangle)
              gpu->states[0xa25] == 0x01000100 || gpu->states[0xa25] == 0x01000105 || gpu->states[0xa25] == 0x01010105)) {
             return true;
         }
+        /* ours: the H97 recolour pair and the two LINEAR pictures of H98/H99, each with its one paint mode */
+        if (ours_a8_recolor(mode, gpu->states[0xa25]) || ours_linear_picture(mode, gpu->states[0xa25])) {
+            return true;
+        }
         /* ours: a25 0x01000107 = a 56x56 BGRA8888 point blit with stride 224 (an animation
          * canvas seen in a run log: INDEX8 rejected, source=01000107 mode=0000a101 56x56 stride=1088/224); it was rejected only
-         * by this predicate, which also withheld the completion IRQ. Arithmetic stays the default premultiplied SRC_OVER.
-         * HARNESS ASSUMPTION (straight alpha would need ours_straight_kind to return 1 for it). */
+         * by this predicate, which also withheld the completion IRQ. Pixel rule: H99, see ours_straight_kind(). */
         return mode == 0x10000102 || (mode & ~0x80u) == 0x10001101 ||
                (mode & ~0x80u) == 0x10001001 ||
                (mode & ~0x80u) == 0x10002101 ||
@@ -1003,16 +1107,32 @@ static bool gpu_paint_state_supported(MiBandGpu *gpu, bool rectangle)
  *    of hardware arithmetic).
  * The model's SRC_OVER adds the source colour as-is and attenuates the destination by alpha,
  * so the scaled (premultiplied) colour is what it needs.  Every other source keeps the
- * unchanged arithmetic; at pen alpha 0xff kind 2 is identical to before.  HARNESS ASSUMPTION. */
+ * unchanged arithmetic; at pen alpha 0xff kind 2 is identical to before.  HARNESS ASSUMPTION.
+ *
+ * HARNESS ASSUMPTION H99, the alpha rule of the BGRA and LINEAR pictures blitted with 0xa101:
+ *  - 0x01010700 (INDEX4, LINEAR) is straight, kind 1, like 0x01000700: texel x pen after the filter, then colour x the final
+ *    alpha, then SRC_OVER. The palette is taken to hold full colour also where its alpha is low.
+ *  - 0x01000107 and 0x01010107 (BGRA8888) are taken to hold colour x alpha already, kind 2: the pen alpha scales colour and
+ *    alpha once, then SRC_OVER. At pen alpha 0xff the texel is painted as stored, which is what H46 always did for
+ *    0x01000107. A layer that this model wrote itself and copies on with 0x01010107 keeps its pixels, so with this rule an
+ *    icon and a label drawn into one layer and faded together both come out at the pen alpha.
+ * Against it: the public driver documents the LVGL normal blend as "S * Sa + (1 - Sa) * D, Non-premultiplied", and sets
+ * bit 24 of 0xa25 in this image mode for a source not marked as premultiplied. If the chip acts on that bit alone, it
+ * scales these colours twice and shows thinner edges than this model. Not compared with the hardware. 0x01000107 writes
+ * no gpu-assumed line. */
 static inline unsigned ours_straight_kind(uint32_t mode, uint32_t a25)
 {
+    if (ours_a8_recolor(mode, a25)) {
+        return 2;   /* H97: the A8 glyph arithmetic of 0xa101 */
+    }
     if (mode != 0x0000a101) {
         return 0;
     }
     /* H15: 0x01000100 (coverage mask) behaves like the A8 glyph (kind 2); the opaque 565 page snapshots 0x01000105/0x01010105 are faded by the pen
      * alpha, which the kind-2 colour scaling gives (source alpha 255 x pen alpha, colour x pen alpha). */
-    return a25 == 0x01000700 ? 1 :
-           (a25 == 0x01000102 || a25 == 0x01000100 || a25 == 0x01000105 || a25 == 0x01010105) ? 2 : 0;
+    return a25 == 0x01000700 || a25 == 0x01010700 ? 1 :
+           (a25 == 0x01000107 || a25 == 0x01010107 ||                                /* H99: colour x alpha is stored */
+            a25 == 0x01000102 || a25 == 0x01000100 || a25 == 0x01000105 || a25 == 0x01010105) ? 2 : 0;
 }
 
 static inline uint32_t ours_straight_apply(unsigned kind, uint32_t pen_reg, uint32_t color)
@@ -1048,7 +1168,7 @@ static unsigned gpu_paint_pixel(MiBandGpu *gpu, uint8_t *pixel,
     stl_le_p(channels, destination);
     pixel = channels;
     pixel_bytes = (format == 0x103 || format == 0x10a || format == 0x105 || format == 0x106) ? 4 : 3;
-    if ((mode & 0x7000) == 0x2000) {
+    if (ours_image_multiply(mode, gpu->states[0xa25])) {
         uint32_t modifier = gpu_register_color(gpu->states[0xa02]);
         uint32_t multiplied = 0;
 
@@ -1132,7 +1252,7 @@ static void gpu_paint_setup(MiBandGpu *gpu, GpuPaint *paint)
     paint->format = format;
     paint->modifier = gpu_register_color(gpu->states[0xa02]);
     paint->blend = mode & 0xf00;
-    paint->multiply = (mode & 0x7000) == 0x2000;
+    paint->multiply = ours_image_multiply(mode, gpu->states[0xa25]);
     paint->straight = ours_straight_kind(mode, gpu->states[0xa25]);
     paint->pen_reg = gpu->states[0xa02];
     paint->channels = (format == 0x103 || format == 0x10a ||
@@ -2186,6 +2306,12 @@ static bool gpu_blit_index8(MiBandGpu *gpu, const uint8_t *rectangle)
                       "x2=%08x y2=%08x\n", gpu->states[0xa1a],
                       gpu->states[0xa1e], gpu->states[0xa22]);
         return gpu_blit_why_set(6);
+    }
+    if (ours_a8_recolor(gpu->states[0xa00], source_format)) {
+        ours_gpu_assumed(gpu, 97, "RECOLOR of an A8 picture painted as pen x texel alpha, SRC_OVER");
+    } else if (ours_linear_picture(gpu->states[0xa00], source_format)) {
+        ours_gpu_assumed(gpu, 98, "LINEAR picture sampled with two taps in x and one row");
+        ours_gpu_assumed(gpu, 99, "4-bit LINEAR picture read as straight alpha, BGRA picture as colour already scaled by its alpha");
     }
     /* The changed count only feeds the first 32 completion logs. */
     if (gpu->paint_reference || gpu->acknowledged < 32) {
